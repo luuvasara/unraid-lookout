@@ -22,7 +22,14 @@
  *
  * A profile may also name the subsystem ids of the card's controllers (match.subsystem, ["1baa:c021"]): a controller
  * then has to carry one of them ("1baa:*": any of that subsystem vendor), so a card from another maker with the same chips
- * is not taken for this enclosure.
+ * is not taken for this enclosure. A unit with its bays built in (a NAS running Unraid) names its board instead:
+ * match.dmi ({"sys_vendor": "...", "product_name": "..."}, exact values of /sys/class/dmi/id/<key>); the profile then
+ * applies only on that board. Such a unit has no switch: its key is "none".
+ *
+ * The order of a controller's ports may be a default too (calibration.port_to_position_default: true, for bays whose
+ * wiring is taken from a driver's table and not measured). A plugin passes a unit's order as an object in the cabling:
+ * ['none' => ['groups' => [1], 'ports' => [position of port 1, ...], 'confirmed' => true|false]]. "confirmed" false keeps
+ * the label "bay order not confirmed" while still using the order (a user's correction not yet checked with Locate).
  *
  * Reads sysfs only (/sys/bus/pci/devices/<address>/vendor, device, subsystem_*, *_link_*). saveCabling() writes the one
  * file it is given. PHP 7.4 and newer. */
@@ -74,9 +81,19 @@ class DriveEnclosures {
   /* A cabling the plugin may store for a unit: one group per controller, each group once. */
   public static function validCabling(array $p, $order): bool {
     $n = (int)($p['match']['controllers'] ?? count($p['groups']));
+    if (is_array($order) && isset($order['groups'])) $order = $order['groups'];
     if (!is_array($order) || count($order) !== $n) return false;
     $order = array_map('strval', array_values($order));
     return count(array_unique($order)) === $n && !array_diff($order, array_map('strval', array_keys($p['groups'])));
+  }
+
+  /* A port order the plugin may store for a unit: the positions 1..n, each once, n = ports per controller. */
+  public static function validPorts(array $p, $ports): bool {
+    $n = (int)($p['match']['ports_per_controller'] ?? 0);
+    if (!is_array($ports) || $n < 1 || count($ports) !== $n) return false;
+    $v = array_map('intval', array_values($ports));
+    sort($v);
+    return $v === range(1, $n);
   }
 
   public function place(array $drives): array {
@@ -99,7 +116,8 @@ class DriveEnclosures {
    * 'confirmed' => bool, 'controllers' => [addr, ...], 'groups' => profile groups,
    * 'front' => [[['bay' => 'HDD9', 'key' => drive key or null], ...], ...], 'unplaced' => [drive keys with no bay],
    * 'card' => profile card name, 'subsystem' => the controllers' subsystem id, 'kinds' => profile bay_kinds (bay name
-   * prefix => kind, "SSD" => "2.5in"), 'notes' => profile host_view (what a host can and cannot see of the enclosure)], ...] */
+   * prefix => kind, "SSD" => "2.5in"), 'notes' => profile host_view (what a host can and cannot see of the enclosure),
+   * 'panel' => profile panel (where the trays and the parts sit on the front and the rear, for the drawing; [] if none)], ...] */
   public function units(array $places): array {
     $out = [];
     foreach ($this->profiles() as $p) {
@@ -113,12 +131,12 @@ class DriveEnclosures {
         }
         $front = [];
         foreach ($p['front'] as $row) $front[] = array_map(function ($b) use ($byBay) { return ['bay' => $b, 'key' => $byBay[$b] ?? null]; }, $row);
-        [$cab, $confirmed] = $this->cablingOf($p, $sw);
+        [$cab, $confirmed, $ports] = $this->cablingOf($p, $sw);
         $out[] = ['profile' => $p['id'], 'name' => $p['name'], 'card' => (string)($p['card'] ?? ''), 'unit' => $unit, 'switch' => $sw,
                   'subsystem' => $this->pciSubsystem($ctls[0]), 'cabling' => $cab, 'confirmed' => $confirmed,
                   'kinds' => (array)($p['bay_kinds'] ?? []), 'notes' => array_values(array_map('strval', (array)($p['host_view'] ?? []))),
-                  'ports_known' => is_array($p['calibration']['port_to_position']), 'controllers' => $ctls, 'groups' => $p['groups'],
-                  'front' => $front, 'unplaced' => $unplaced];
+                  'ports_known' => is_array($ports), 'ports' => $ports, 'port_order_default' => !empty($p['calibration']['port_to_position_default']), 'controllers' => $ctls, 'groups' => $p['groups'],
+                  'front' => $front, 'unplaced' => $unplaced, 'panel' => is_array($p['panel'] ?? null) ? $p['panel'] : []];
       }
     }
     return $out;
@@ -131,9 +149,9 @@ class DriveEnclosures {
    * a slot that shares lanes, a bad riser). The switch's upstream link is the card's link to the slot. */
   public function links(array $unit): array {
     $sw = (string)$unit['switch'];
-    if ($sw === '' || $sw === 'none') return [];
+    if ($sw === '') return [];
     $out = [];
-    $parent = $this->parentOf($sw);
+    $parent = $sw === 'none' ? null : $this->parentOf($sw);   // no switch (bays built in): only each controller's own link
     if ($parent !== null) $out[] = $this->link($parent, $sw, 'card', null);
     foreach (array_values($unit['controllers']) as $i => $c) {
       $down = $this->parentOf($c);
@@ -219,12 +237,32 @@ class DriveEnclosures {
 
   /* ---- matching ---- */
 
-  /* [group list or null, confirmed] for one unit: the plugin's confirmed cabling, else the profile's default */
+  /* [group list or null, confirmed, port order or null] for one unit: the plugin's cabling (a list of groups, or an object
+   * with groups, ports and confirmed), else the profile's defaults */
   private function cablingOf(array $p, string $sw): array {
     $c = $this->cabling[$sw] ?? null;
-    if ($c !== null && self::validCabling($p, $c)) return [array_map('intval', array_values($c)), true];
+    $ptp = $p['calibration']['port_to_position'];
+    $portsDefault = !empty($p['calibration']['port_to_position_default']);
+    if ($c !== null && self::validCabling($p, $c)) {
+      $obj = isset($c['groups']);
+      $groups = array_map('intval', array_values($obj ? $c['groups'] : $c));
+      $ports = ($obj && isset($c['ports']) && self::validPorts($p, $c['ports'])) ? array_map('intval', array_values($c['ports'])) : $ptp;
+      $ok = $obj ? (($c['confirmed'] ?? true) === true) : true;
+      // a plain list confirms the cabling only: a port order that is a default stays unconfirmed until the plugin stores one
+      if (!$obj && $portsDefault) $ok = false;
+      if ($obj && $portsDefault && !(isset($c['ports']) && self::validPorts($p, $c['ports']))) $ok = false;   // no order, or a broken one
+      return [$groups, $ok, is_array($ports) ? $ports : null];
+    }
     $d = $p['calibration']['card_port_to_group'];
-    return [is_array($d) ? $d : null, is_array($d) && empty($p['calibration']['card_port_to_group_default'])];
+    return [is_array($d) ? $d : null, is_array($d) && empty($p['calibration']['card_port_to_group_default']) && !$portsDefault, is_array($ptp) ? $ptp : null];
+  }
+
+  /* the profile names a board (match.dmi): every key has to read exactly so */
+  private function dmiMatches(array $p): bool {
+    foreach ((array)($p['match']['dmi'] ?? []) as $k => $want) {
+      if (!preg_match('/^[a-z_]{1,32}$/', (string)$k) || $this->read("/sys/class/dmi/id/$k") !== (string)$want) return false;
+    }
+    return true;
   }
 
   /* The units of a profile on this server: [switch upstream address => its controllers in PCI address order]. A controller
@@ -234,6 +272,7 @@ class DriveEnclosures {
     $switch = strtolower((string)($p['match']['switch'] ?? ''));
     $subs = array_map('strtolower', (array)($p['match']['subsystem'] ?? []));
     $units = [];
+    if (!$this->dmiMatches($p)) return [];
     foreach (@scandir($this->path('/sys/bus/pci/devices')) ?: [] as $addr) {
       if ($addr[0] === '.' || $this->pciId($addr) !== $want) continue;
       if ($subs && !self::subsystemIn($this->pciSubsystem($addr), $subs)) continue;   // the same chip on another maker's card
@@ -257,13 +296,13 @@ class DriveEnclosures {
   }
 
   private function where(array $p, int $unit, string $sw, int $ctl, ?int $port): array {
-    [$cab, $confirmed] = $this->cablingOf($p, $sw);
-    $ptp = $p['calibration']['port_to_position'];
+    [$cab, $confirmed, $ptp] = $this->cablingOf($p, $sw);
     $group = is_array($cab) ? ($cab[$ctl - 1] ?? null) : null;
     $pos = (is_array($ptp) && $port !== null) ? ($ptp[$port - 1] ?? null) : null;
     $bay = ($group !== null && $pos !== null) ? ($p['groups'][(string)$group][$pos - 1] ?? null) : null;
-    $name = "{$p['name']} $unit";
-    if ($bay !== null) $label = "$name, $bay" . ($confirmed ? '' : ' (cabling not confirmed)');
+    $name = $sw === 'none' ? (string)$p['name'] : "{$p['name']} $unit";   // bays built in: the server itself, no unit number
+    $todo = !empty($p['calibration']['port_to_position_default']) ? 'bay order not confirmed' : 'cabling not confirmed';
+    if ($bay !== null) $label = "$name, $bay" . ($confirmed ? '' : " ($todo)");
     elseif ($group !== null) { $g = array_values($p['groups'][(string)$group] ?? []); $label = "$name, cable $group" . ($g ? " ({$g[0]}-" . end($g) . ')' : '') . ($port !== null ? ", port $port" : ''); }
     else $label = "$name, controller $ctl" . ($port !== null ? ", port $port" : '');
     return ['profile' => $p['id'], 'name' => $p['name'], 'unit' => $unit, 'switch' => $sw, 'controller' => $ctl, 'port' => $port,
