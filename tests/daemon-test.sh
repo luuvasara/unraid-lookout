@@ -6,9 +6,11 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=$HERE/tests/.work/daemon; rm -rf "$W"
 mkdir -p "$W/usr/local/share/unraid-lookout" "$W/boot/config/plugins/unraid-lookout" "$W/var/log/libvirt/qemu" "$W/var/run/unraid-lookout" "$W/var/local/emhttp/plugins/unraid-lookout" "$W/boot/logs"
 cp "$HERE/src/usr/local/share/unraid-lookout/rules.json" "$W/usr/local/share/unraid-lookout/"
+# one call per record: the arguments NUL-separated, then \001 and a line end (so `wc -l` counts calls when no argument
+# holds a line break, and notify_check below finds one when it does)
 cat >"$W/notify" <<'N'
 #!/bin/bash
-printf '%q ' "$@" >>"$NOTIFY_LOG"; echo >>"$NOTIFY_LOG"
+for a in "$@"; do printf '%s\0' "$a"; done >>"$NOTIFY_LOG"; printf '\1\n' >>"$NOTIFY_LOG"
 N
 chmod 755 "$W/notify"
 export LK_ROOT=$W LK_PLUGIN_DIR=$HERE/src/usr/local/emhttp/plugins/unraid-lookout LK_POLL_US=50000 LK_NOTIFY=$W/notify NOTIFY_LOG=$W/notify.log
@@ -33,10 +35,17 @@ $BIN stop >/dev/null; wait "$DPID"
 n=$($BIN findings json | php -r '$d=json_decode(stream_get_contents(STDIN),true); $c=0; foreach($d["findings"] as $f) if($f["rule_id"]==="btrfs-dev-missing") $c+=$f["repeat_count"]; echo $c;')
 [ "$n" = 2 ] && ok "lines from before the start and after it count: $n" || bad "count $n"
 [ "$(wc -l <"$W/notify.log")" = 2 ] && ok "one notification per rule, for the new lines only" || bad "notifications: $(cat "$W/notify.log" 2>&1)"
-# the notification quotes the matched lines (2026.12.10), made safe: no control character (printf %q writes one as \E,
-# \n, \r, \a ... or \001-\037; UTF-8 shows as \3xx \2xx), no < or >, and the line is there
-grep -qF 'Log: "' "$W/notify.log" && ok "the notification quotes the log line" || bad "no quoted line: $(cat "$W/notify.log")"
-grep -qE '[<>]|\\([Eabfnrtv]|0[0-3][0-7])' "$W/notify.log" && bad "markup or a control character in the notification: $(cat "$W/notify.log")" || ok "the quoted line has no markup or control character"
+# the mail body (-m, lines joined by the two characters \n) quotes the matched lines (2026.12.10c), made safe: no control
+# character or backslash inside a line, no < or >, in any argument
+notify_check() { php -r '
+  $calls = array_filter(explode("\1\n", file_get_contents($argv[1])), "strlen"); $q = 0; $bad = [];
+  foreach ($calls as $c) { $a = explode("\0", substr($c, 0, -1)); $i = array_search("-m", $a, true);
+    foreach ($a as $v) if (preg_match("/[\\x00-\\x1f\\x7f<>]/", $v)) $bad[] = $v;
+    if ($i !== false) foreach (explode(chr(92) . "n", $a[$i + 1]) as $l) { if (strpos($l, chr(92)) !== false) $bad[] = $l; if (preg_match("/^  Nov  ?5 10:00:0[56] kernel: BTRFS/", $l)) $q++; } }
+  echo count($calls), " ", $q, " ", json_encode($bad, JSON_UNESCAPED_UNICODE);' "$W/notify.log"; }
+read -r ncalls nquoted nbad <<<"$(notify_check)"
+[ "$nquoted" -ge 2 ] && ok "the mail body quotes the log lines, one per line ($nquoted)" || bad "no quoted line: $ncalls $nquoted $(tr '\0\1' ' |' <"$W/notify.log")"
+[ "$nbad" = "[]" ] && ok "no markup, control character or stray backslash in any argument" || bad "markup or a control character in the notification: $nbad"
 [ ! -e "$W/pwned1" ] && [ ! -e "$W/pwned2" ] && ok "shell syntax in a log line ran nothing" || bad "a log line ran a command"
 F=$W/var/local/emhttp/plugins/unraid-lookout/findings.json
 grep -q 'pwned1' "$F" && ok "the hostile line is a finding" || bad "hostile line not listed"

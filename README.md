@@ -83,14 +83,36 @@ The same message inside the dedup window (300 seconds by default) counts on one 
 
 ## Notifications
 
-Settings, Notifications: off, critical findings (default), or warning and critical findings. A notification says which drive (slot, kernel name, model and the last 4 characters of the serial, as the Drives tab names it), what happened (for example an unreadable sector or a SATA link reset), the first and last time and how many lines, quotes up to 3 of the log lines, and what to do for that kind of event. Its link opens the Drives tab on that drive. Example:
+Settings, Notifications: off, critical findings (default), or warning and critical findings. A notification says which drive (slot, kernel name, model and the last 4 characters of the serial, as the Drives tab names it), what happened (for example an unreadable sector or a SATA link reset), the first and last time and how many lines, quotes up to 3 of the log lines, and what to do for that kind of event. Its link opens the Drives tab on that drive.
+
+The subject and a one-line description go to Unraid's notification list; the mail has the details below them, one fact per line, in plain text. Example mail body:
 
 ```
 Subject: Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4000VN006, serial …4D27)
-Description: Drive: dev2 (unassigned, sdj, ST4000VN006, serial …4D27). The log calls it ata31.00. What: unreadable sector (medium error); read or write failed (I/O error). When: Dec 10 18:17:11 to Dec 10 18:17:14, 4 lines. Log: "Dec 10 18:17:11 kernel: ata31.00: error: { UNC }" "Dec 10 18:17:12 kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) ..." ... Do: The drive could not read a sector. ...
+Description: Dec 10 18:17:11 to Dec 10 18:17:14 (4 lines). The drive could not read a sector.
+Importance: alert
+
+Drive:  dev2 (unassigned) · sdj · ST4000VN006 · serial …4D27
+In log: ata31.00
+What:   unreadable sector (medium error); read or write failed (I/O error)
+Rules:  Drive reports an unreadable sector (UNC), I/O error on block device
+When:   Dec 10 18:17:11 to Dec 10 18:17:14 (4 lines)
+
+Log:
+  Dec 10 18:17:11 kernel: ata31.00: error: { UNC }
+  Dec 10 18:17:12 kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2
+  Dec 10 18:17:12 kernel: Buffer I/O error on dev sdj, logical block 0, async page read
+  +1 more on Settings, Lookout
+
+What to do:
+  The drive could not read a sector. Run a SMART extended test and look at
+  Reallocated, Current Pending and Offline Uncorrectable; if they grow, copy
+  what matters off the drive and replace it.
 ```
 
-One notification per drive (or per rule, when the line names no drive) within the cooldown, 6 hours by default; another drive with the same error gets its own. At most 5 go out at once, a second apart (Unraid keeps one notification per second and event); when more drives report in the same moment, the rest come together in the fifth. Mute on a finding stops the notifications of that rule; the finding is still listed. Quoted lines are cut at 300 bytes and carry no line breaks, control characters or angle brackets, because Unraid stores a notification one setting per line. They are mailed as they are, so a rule that matches lines with file names (the mover's, for example) mails those names too.
+The details travel as Unraid's notification message (`notify -m`), the field Unraid mails below the description, line by line. Unraid's notification list shows the subject and the description only. Push agents (Settings, Notifications, Notification Agents) send the description by default; to get the details there too, add `$CONTENT` to the agent's message field.
+
+One notification per drive (or per rule, when the line names no drive) within the cooldown, 6 hours by default; another drive with the same error gets its own. At most 5 go out at once, a second apart (Unraid keeps one notification per second and event); when more drives report in the same moment, the rest come together in the fifth. Mute on a finding stops the notifications of that rule; the finding is still listed. Quoted lines are cut at 300 bytes and carry no line breaks, control characters, backslashes (shown as ∖) or angle brackets, because Unraid stores a notification one setting per line and splits the mail into lines at the two characters `\n`. They are mailed as they are, so a rule that matches lines with file names (the mover's, for example) mails those names too.
 
 ## Files
 

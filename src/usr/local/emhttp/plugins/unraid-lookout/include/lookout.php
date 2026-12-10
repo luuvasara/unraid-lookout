@@ -323,7 +323,14 @@ function lk_merge_hits(array $d, array $hits, int $window, int $max): array {
 
 /* ---- notifications: one per drive (or per rule when no drive is named) per cooldown, through Unraid's own notify ---- */
 const LK_NOTIFY_SUBJECT = 120;   // bytes; Unraid shows the subject in one line of its notification list and the mail's subject
-const LK_NOTIFY_DESC = 1800;     // bytes; room for the drive, three quoted lines and the advice
+const LK_NOTIFY_DESC = 300;      // bytes; the one-line description of the notification list, the bell popup and the agents
+const LK_NOTIFY_MSG = 3000;      // bytes; the mail's body (notify -m): the drive, three quoted lines and the advice
+const LK_NOTIFY_WRAP = 76;       // columns of the advice in the mail body
+/* notify -m takes one argument; Unraid's notify splits it into mail lines at the two characters \n ('\n' in single
+ * quotes: webGui/scripts/notify generate_email, `foreach (explode('\n',$message) as $line)`), writes it to the archive
+ * file with each \n turned into <br> (`str_replace('\n','<br>',$message)`), and hands it to the agents as CONTENT. A
+ * real line break would start a new key in that ini file, so the lines are joined with this two-character separator. */
+const LK_NOTIFY_NL = '\n';
 const LK_QUOTE_LINES = 3;        // log lines quoted in a notification; "+N more" for the rest
 const LK_QUOTE_BYTES = 300;      // bytes of each quoted line
 const LK_NOTIFY_MAX = 5;         // notifications in one flush; the groups past the fourth go out merged in the fifth
@@ -404,18 +411,67 @@ function lk_notify_due(array $rule, array $config, array &$sent, int $now, strin
 /* Text for Unraid's notify. It writes subject and description into an ini file, one key per line, escaping only " and \
  * (webGui/scripts/notify, ini_encode_value), shows them in its own page and mails them. So: no line breaks or control
  * characters (a line break starts a new key), no < or > (a rule's "<poolName>" becomes "‹poolName›"), no "${" (PHP's
- * ini parser expands ${NAME} inside double quotes), and short. Quoted log lines go through here like the rule text. */
+ * ini parser expands ${NAME} inside double quotes), and short. No backslash either: it becomes "∖" (U+2216), because
+ * notify splits the mail body at the two characters \n (LK_NOTIFY_NL), and most agents send their text through
+ * `echo -e`, where \n, \c or \033 in a log line would break or cut the message. Quoted log lines go through here like
+ * the rule text. */
 function lk_notify_text($s, int $max): string {
-  $s = lk_clean(preg_replace('/[\r\n]+/', ' ', is_string($s) ? $s : '') ?? '', $max * 2);
-  $s = str_replace(['<', '>', '${'], ["\u{2039}", "\u{203A}", '$ {'], $s);
-  return lk_cut(trim(preg_replace('/ {2,}/', ' ', $s) ?? ''), $max);
+  return lk_cut(trim(preg_replace('/ {2,}/', ' ', lk_notify_chars($s, $max * 2)) ?? ''), $max);
+}
+
+/* lk_notify_text() without folding spaces or trimming, for a line of the mail body, whose label column and indent are
+ * spaces. The same characters are replaced or taken out. */
+function lk_notify_chars($s, int $max): string {
+  $s = lk_clean(preg_replace('/[\r\n]+/', ' ', is_string($s) ? $s : '') ?? '', $max);
+  return lk_cut(str_replace(['<', '>', '${', '\\'], ["\u{2039}", "\u{203A}", '$ {', "\u{2216}"], $s), $max);
+}
+
+/* The mail body from its lines: each through lk_notify_chars(), joined with LK_NOTIFY_NL, whole lines up to
+ * LK_NOTIFY_MSG bytes. A line cannot hold the separator: lk_notify_chars() has turned every backslash into "∖". */
+function lk_notify_body(array $lines): string {
+  $out = '';
+  foreach ($lines as $l) {
+    $l = rtrim(lk_notify_chars($l, LK_QUOTE_BYTES + 20));
+    if (strlen($out) + strlen(LK_NOTIFY_NL) + strlen($l) > LK_NOTIFY_MSG) break;
+    $out .= ($out === '' ? '' : LK_NOTIFY_NL) . $l;
+  }
+  return $out;
+}
+
+/* $s in lines of at most $width characters (not bytes: PHP's wordwrap() counts bytes and would cut a UTF-8 character in
+ * a custom rule's advice), broken at spaces; a word longer than a line goes in pieces. $s is valid UTF-8 (lk_clean). */
+function lk_wrap(string $s, int $width): array {
+  $len = fn(string $x): int => (int)preg_match_all('/./us', $x);
+  $lines = []; $cur = '';
+  foreach (preg_split('/ +/', trim($s)) ?: [] as $word) {
+    $pieces = preg_match_all('/.{1,' . $width . '}/us', $word, $m) ? $m[0] : [];
+    foreach ($pieces as $piece) {
+      if ($cur !== '' && $len($cur) + 1 + $len($piece) > $width) { $lines[] = $cur; $cur = $piece; }
+      else $cur = $cur === '' ? $piece : "$cur $piece";
+    }
+  }
+  if ($cur !== '') $lines[] = $cur;
+  return $lines;
+}
+
+/* The drive in the mail body, one fact after another: "dev6 (unassigned) · sdc · ST4000DM004-2U9104 · serial …0G2P".
+ * The same parts as DriveMap::label() with ['serial' => 'tail'], whose wording the subject and the Drives tab use. */
+function lk_drive_line(array $d): string {
+  $first = (string)($d['slot'] !== '' ? $d['slot'] : $d['device']);
+  if (($d['slot_type'] ?? '') === 'Unassigned') $first .= ' (unassigned)';
+  $tail = DriveMap::serialTail((string)$d['serial']);
+  $parts = [$first, $d['slot'] !== '' ? (string)$d['device'] : '', (string)$d['model'], $tail !== '' ? "serial $tail" : ''];
+  return implode(" \u{00B7} ", array_filter($parts, fn($p) => $p !== ''));
 }
 
 /* One notification from the hits of one drive (or of one rule when no drive is named): which drive, what happened,
  * when and how often, the log lines themselves (at most LK_QUOTE_LINES, each LK_QUOTE_BYTES), and what to do.
  * $hits: [[rule, line, source, first epoch, count, last line, last epoch], ...] in the order they were read.
  * $drive: ['name' => as the log wrote it, 'drive' => DriveMap record] or null.
- * Returns ['subject', 'description', 'importance', 'link']. Every part has been through lk_notify_text(). */
+ * Returns ['subject', 'description', 'message', 'importance', 'link']. The description is one short line (when, and the
+ * first sentence of the advice) for Unraid's notification list and the agents; the message is the mail's body, one fact
+ * per line, joined with LK_NOTIFY_NL (see there). Every part, and every line of the message, has been through
+ * lk_notify_text(). */
 function lk_notify_message(array $hits, ?array $drive): array {
   $rules = []; $count = 0; $first = null; $last = null; $lines = [];
   foreach ($hits as $h) {
@@ -459,22 +515,42 @@ function lk_notify_message(array $hits, ?array $drive): array {
   $subject = 'Lookout: ' . ($top ? $top[0] : (is_string($rule['name'] ?? null) ? $rule['name'] : 'finding'));
   if ($label !== '') $subject .= " on $label";
 
-  $parts = [];
-  if ($label !== '') $parts[] = "Drive: $label." . ($name !== '' && !in_array($name, [$drive['drive']['device'], $drive['drive']['slot']], true) ? " The log calls it $name." : '');
-  $parts[] = "What: $what" . (count($rules) > 1 || !$top ? '' : ' (rule: ' . (is_string($rule['name'] ?? null) ? $rule['name'] : $rule['id']) . ')') . '.';
-  $parts[] = 'When: ' . ($count > 1 && $first[1] !== $last[1] ? "$first[1] to $last[1], $count lines" : $first[1] . ($count > 1 ? ", $count lines" : '')) . '.';
-  $q = [];
-  foreach ($quote as $l) $q[] = '"' . lk_notify_text($lines[$l][2] . ' ' . lk_line_body($l), LK_QUOTE_BYTES) . '"';
-  $parts[] = 'Log: ' . implode(' ', $q) . ($more > 0 ? " +$more more." : '');
+  $ruleName = fn($r) => is_string($r['name'] ?? null) ? $r['name'] : (string)$r['id'];
+  $when = $first[1] . ($count > 1 && $first[1] !== $last[1] ? " to $last[1]" : '') . ' (' . $count . ($count === 1 ? ' line)' : ' lines)');
   $advice = $top && $top[1] !== '' ? $top[1] : (is_string($rule['recommendation'] ?? null) ? $rule['recommendation'] : '');
-  if ($advice !== '') $parts[] = "Do: $advice";
-  if (count($rules) > 1) $parts[] = 'Rules: ' . implode(', ', array_map(fn($r) => is_string($r['name'] ?? null) ? $r['name'] : $r['id'], $rules)) . '.';
+  $adviceText = lk_notify_text($advice, LK_NOTIFY_DESC * 2);
+
+  // the mail body, [label or indent, text]: a label column of 8, the log lines and the advice indented under their
+  // heading. Only the text goes through lk_notify_text(), which would fold the padding.
+  $body = [];
+  if ($drive !== null && $label !== '') {
+    $body[] = ['Drive:  ', lk_drive_line($drive['drive'])];
+    if ($name !== '' && !in_array($name, [$drive['drive']['device'], $drive['drive']['slot']], true)) $body[] = ['In log: ', $name];
+  }
+  $body[] = ['What:   ', $what];
+  $body[] = [count($rules) > 1 ? 'Rules:  ' : 'Rule:   ', implode(', ', array_map($ruleName, $rules))];
+  $body[] = ['When:   ', $when];
+  $body[] = ['', ''];
+  $body[] = ['Log:', ''];
+  foreach ($quote as $l) $body[] = ['  ', lk_notify_text($lines[$l][2] . ' ' . lk_line_body($l), LK_QUOTE_BYTES)];
+  if ($more > 0) $body[] = ['  ', "+$more more on Settings, Lookout"];
+  if ($adviceText !== '') {
+    $body[] = ['', ''];
+    $body[] = ['What to do:', ''];
+    foreach (lk_wrap($adviceText, LK_NOTIFY_WRAP - 2) as $w) $body[] = ['  ', $w];
+  }
+  $message = lk_notify_body(array_map(fn($b) => $b[0] . lk_notify_text($b[1], LK_QUOTE_BYTES), $body));
+
+  // the one line: when, and the first sentence of the advice
+  $firstAdvice = preg_match('/^.*?[.!?](?=\s|$)/u', $adviceText, $am) ? $am[0] : $adviceText;
+  $description = "$when." . ($firstAdvice !== '' ? " $firstAdvice" : '');
 
   $link = '/Settings/Lookout';
   if ($name !== '' && $drive !== null && preg_match('/^[a-z0-9]{1,32}$/', (string)$drive['drive']['device'])) $link .= '?drive=' . $drive['drive']['device'];
   return [
     'subject' => lk_notify_text($subject, LK_NOTIFY_SUBJECT),
-    'description' => lk_notify_text(implode(' ', $parts), LK_NOTIFY_DESC),
+    'description' => lk_notify_text($description, LK_NOTIFY_DESC),
+    'message' => $message,
     'importance' => array_filter($rules, fn($r) => ($r['severity'] ?? '') === 'critical') ? 'alert' : 'warning',
     'link' => $link,
   ];
@@ -485,7 +561,8 @@ function lk_notify(array $msgOrRule): bool {
   $m = isset($msgOrRule['subject'], $msgOrRule['description']) ? $msgOrRule : [
     'subject' => lk_notify_text('Lookout: ' . (is_string($msgOrRule['name'] ?? null) ? $msgOrRule['name'] : 'finding'), LK_NOTIFY_SUBJECT),
     'description' => lk_notify_text($msgOrRule['recommendation'] ?? '', LK_NOTIFY_DESC),
-    'importance' => ($msgOrRule['severity'] ?? '') === 'critical' ? 'alert' : 'warning', 'link' => '/Settings/Lookout'];
+    'importance' => ($msgOrRule['severity'] ?? '') === 'critical' ? 'alert' : 'warning', 'link' => '/Settings/Lookout', 'message' => ''];
+  $body = lk_notify_body(explode(LK_NOTIFY_NL, is_string($m['message'] ?? null) ? $m['message'] : ''));
   $bin = getenv('LK_NOTIFY') ?: '/usr/local/emhttp/webGui/scripts/notify';
   // Unraid's notify names its file "<event>-<epoch second>" and drops a second notification of the same event in the
   // same second without a word (scripts/notify: `if (file_exists($archive)) break;`), mail included: wait for the next
@@ -493,7 +570,8 @@ function lk_notify(array $msgOrRule): bool {
   static $last = 0;
   if (time() <= $last) time_sleep_until($last + 1);
   $p = @proc_open([$bin, '-e', 'Lookout', '-s', lk_notify_text($m['subject'], LK_NOTIFY_SUBJECT), '-d', lk_notify_text($m['description'], LK_NOTIFY_DESC),
-                   '-i', $m['importance'] === 'alert' ? 'alert' : 'warning', '-l', lk_notify_text($m['link'], 200)],
+                   '-i', $m['importance'] === 'alert' ? 'alert' : 'warning', '-l', lk_notify_text($m['link'], 200),
+                   ...($body !== '' ? ['-m', $body] : [])],
                   [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
   $ok = is_resource($p) && proc_close($p) === 0;
   $last = time();

@@ -2,6 +2,10 @@
 
 Copied by the build from the <CHANGES> block of unraid-lookout.plg; edit the .plg, not this file.
 
+## 2026.12.10c
+- The notification mail is laid out in lines. Before, everything was one long Description line. Now, in plain text, the mail has a short description, then one fact per line (for example "Drive:  dev6 (unassigned) · sdc · ST4000DM004-2U9104 · serial …0G2P", then "What:   unreadable sector (medium error)", "Rule:" and "When:"), the log lines under "Log:", one per line, and "What to do:".
+- Unraid's notification list shows the subject and a one-line description: when, and the first sentence of what to do. The details travel as Unraid's notification message, which Unraid mails line by line below the description. A push agent sends the description by default; add $CONTENT to its message field for the details.
+- Backslashes in a quoted log line are shown as ∖, because Unraid splits the mail into lines at the two characters \n and most push agents read backslash sequences.
 ## 2026.12.10b
 - Notifications say which drive, what happened, when, and quote the log. Before, a mail read only "Lookout: I/O error on block device" with general advice. Now, example: subject "Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4000VN006, serial …4D27)"; the description gives the drive, the kind of event, the first and last time with the number of lines, up to 3 of the log lines in the order they were logged (each at most 300 bytes, "+N more" for the rest), and what to do for that kind of event. The drive is named as the Drives tab names it, with only the last 4 characters of the serial, because a mail leaves the server.
 - One notification per drive: the lines of one disk event (for example "ata2.00: error: { UNC }", "critical medium error, dev sdc" and "Buffer I/O error on dev sdc") come in one mail. The cooldown is per rule and drive, so a second drive with the same error is notified too.
