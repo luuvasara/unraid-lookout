@@ -366,6 +366,20 @@ function lk_line_time(string $line, int $epoch): string {
   return date('M j H:i:s', $epoch);
 }
 
+/* The same time as an epoch, to put quoted lines in the order they were logged. Syslog gives no year: the one of $epoch,
+ * or the year before when that would put the line more than a day after Lookout read it (a line from Dec 31 read on
+ * Jan 1). $epoch itself when the line carries no time. */
+function lk_line_epoch(string $line, int $epoch): int {
+  if (preg_match('/^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d:\d\d:\d\d)\b/', $line, $m)) {
+    $y = (int)date('Y', $epoch);
+    $t = strtotime("$m[2] $m[1] $y $m[3]");
+    if ($t !== false && $t > $epoch + 86400) $t = strtotime("$m[2] $m[1] " . ($y - 1) . " $m[3]");
+    return $t === false ? $epoch : $t;
+  }
+  if (preg_match('/^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)/', $line, $m) && ($t = strtotime("$m[1] $m[2]")) !== false) return $t;
+  return $epoch;
+}
+
 /* The line without its syslog date and host, which the notification gives once. */
 function lk_line_body(string $line): string {
   return preg_replace('/^[A-Z][a-z]{2} +\d+ [\d:]+ \S+ /', '', $line) ?? $line;
@@ -411,7 +425,11 @@ function lk_notify_message(array $hits, ?array $drive): array {
     if (!isset($lines[$line])) $count += $n;   // a line two rules match counts once
     if ($first === null || $when < $first[0]) $first = [$when, lk_line_time($line, $when)];
     if ($last === null || $lastWhen >= $last[0]) $last = [$lastWhen, lk_line_time($lastLine, $lastWhen)];
-    foreach (array_unique([$line, $lastLine]) as $l) if (!isset($lines[$l])) $lines[$l] = [count($lines), lk_kind($l), lk_line_time($l, $when)];
+    foreach (array_unique([$line, $lastLine]) as $l) {
+      if (isset($lines[$l])) continue;
+      $e = $l === $line ? $when : $lastWhen;
+      $lines[$l] = [count($lines), lk_kind($l), lk_line_time($l, $e), lk_line_epoch($l, $e)];
+    }
   }
   $rules = array_values($rules);
   usort($rules, fn($a, $b) => (LK_RANK[$b['severity'] ?? 'info'] ?? 0) <=> (LK_RANK[$a['severity'] ?? 'info'] ?? 0));
@@ -426,7 +444,7 @@ function lk_notify_message(array $hits, ?array $drive): array {
                             <=> [!in_array($lines[$a][1][0], $shown, true), $lines[$a][1][2], -$lines[$a][0]]);
     $quote[] = array_shift($rest);
   }
-  usort($quote, fn($a, $b) => $lines[$a][0] <=> $lines[$b][0]);   // quoted in the order they were logged
+  usort($quote, fn($a, $b) => [$lines[$a][3], $lines[$a][0]] <=> [$lines[$b][3], $lines[$b][0]]);   // in the order they were logged
   $more = count($order) - count($quote);
   // the kinds of event, most telling first
   $kinds = [];

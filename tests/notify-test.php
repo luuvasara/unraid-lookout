@@ -61,6 +61,19 @@ t('link opens the Drives tab on the drive', $m['link'] === '/Settings/Lookout?dr
 t('the whole serial is nowhere in the notification', strpos(json_encode($m), $full) === false);
 t('subject at most 120, description at most ' . LK_NOTIFY_DESC . ' bytes', strlen($m['subject']) <= 120 && strlen($m['description']) <= LK_NOTIFY_DESC);
 
+// ---- quotes in the order they were logged: the VM run of 2026-12-10 gave med 19:58:59, med 19:59:01, buf 19:58:59 ----
+$vm = ['Dec 10 19:58:59 srv kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2',
+       'Dec 10 19:58:59 srv kernel: Buffer I/O error on dev sdj, logical block 0, async page read',
+       'Dec 10 19:59:01 srv kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2',
+       'Dec 10 19:59:01 srv kernel: Buffer I/O error on dev sdj, logical block 0, async page read'];
+$hv = hits_of($compiled, $vm, (int)strtotime('2026-12-10 19:59:05'));
+$gv = lk_notify_groups($hv, new_rules($hv));
+$mv = lk_notify_message(reset($gv)['hits'], reset($gv)['drive']);
+preg_match_all('/"(Dec 10 [\d:]+ kernel: \w+)/', $mv['description'], $qm);
+t('quoted lines in the order they were logged', $qm[1] === ['Dec 10 19:58:59 kernel: critical', 'Dec 10 19:58:59 kernel: Buffer', 'Dec 10 19:59:01 kernel: critical'], json_encode($qm[1]));
+t('a line from Dec 31 read on Jan 1 is from the year before', lk_line_epoch('Dec 31 23:59:59 srv kernel: x', (int)strtotime('2027-01-01 00:00:05')) === (int)strtotime('2026-12-31 23:59:59'));
+t('a line without a time keeps the read time', lk_line_epoch('kernel: x', 12345) === 12345);
+
 // ---- a line without a drive the map knows: the rule's own notification, still quoted ----
 $h2 = hits_of($compiled, ['Dec 10 18:20:00 srv kernel: I/O error, dev sdzz, sector 5 op 0x1:(WRITE) flags 0x0 phys_seg 1 prio class 2']);
 $g2 = lk_notify_groups($h2, new_rules($h2));

@@ -2,12 +2,12 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "unraid-lookout">
   <!ENTITY author    "Lookout project">
-  <!ENTITY version   "2026.12.10a">
+  <!ENTITY version   "2026.12.10b">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/luuvasara/unraid-lookout/main">
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
   <!ENTITY pkgURL    "&gitURL;/packages/&pkg;">
-  <!ENTITY md5       "7bbd6c6136465d22f5f0370c95dbf698">
+  <!ENTITY md5       "3398f302b77a1eb9e33d064eb662aceb">
 ]>
 <!-- A rule database of known Unraid log errors, each with what it means and what to do, and a small daemon that checks
      the logs against it.
@@ -17,8 +17,8 @@
         launch="Settings/Lookout" pluginURL="&pluginURL;" support="https://github.com/luuvasara/unraid-lookout/issues">
 
 <CHANGES>
-###2026.12.10a
-- Notifications say which drive, what happened, when, and quote the log. Before, a mail read only "Lookout: I/O error on block device" with general advice. Now, example: subject "Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4000VN006, serial …4D27)"; the description gives the drive, the kind of event, the first and last time with the number of lines, up to 3 of the log lines (each at most 300 bytes, "+N more" for the rest), and what to do for that kind of event. The drive is named as the Drives tab names it, with only the last 4 characters of the serial, because a mail leaves the server.
+###2026.12.10b
+- Notifications say which drive, what happened, when, and quote the log. Before, a mail read only "Lookout: I/O error on block device" with general advice. Now, example: subject "Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4000VN006, serial …4D27)"; the description gives the drive, the kind of event, the first and last time with the number of lines, up to 3 of the log lines in the order they were logged (each at most 300 bytes, "+N more" for the rest), and what to do for that kind of event. The drive is named as the Drives tab names it, with only the last 4 characters of the serial, because a mail leaves the server.
 - One notification per drive: the lines of one disk event (for example "ata2.00: error: { UNC }", "critical medium error, dev sdc" and "Buffer I/O error on dev sdc") come in one mail. The cooldown is per rule and drive, so a second drive with the same error is notified too.
 - The notification's link opens the Drives tab and finds that drive.
 - Fix: two Lookout notifications in the same second lost the second one, mail included, because Unraid names a notification by its event and second and skips one that exists. Lookout now waits for the next second. At most 5 notifications go out at once; when more drives report in the same moment, the rest come together in the fifth.
