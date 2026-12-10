@@ -326,6 +326,7 @@ const LK_NOTIFY_SUBJECT = 120;   // bytes; Unraid shows the subject in one line 
 const LK_NOTIFY_DESC = 1800;     // bytes; room for the drive, three quoted lines and the advice
 const LK_QUOTE_LINES = 3;        // log lines quoted in a notification; "+N more" for the rest
 const LK_QUOTE_BYTES = 300;      // bytes of each quoted line
+const LK_NOTIFY_MAX = 5;         // notifications in one flush; the groups past the fourth go out merged in the fifth
 
 /* What a kernel line says happened, in words, with what to do about that kind of event. The rank picks the most telling
  * of several lines: an unreadable sector says more than the I/O error that follows it. [pattern, what, advice, rank] */
@@ -468,10 +469,17 @@ function lk_notify(array $msgOrRule): bool {
     'description' => lk_notify_text($msgOrRule['recommendation'] ?? '', LK_NOTIFY_DESC),
     'importance' => ($msgOrRule['severity'] ?? '') === 'critical' ? 'alert' : 'warning', 'link' => '/Settings/Lookout'];
   $bin = getenv('LK_NOTIFY') ?: '/usr/local/emhttp/webGui/scripts/notify';
+  // Unraid's notify names its file "<event>-<epoch second>" and drops a second notification of the same event in the
+  // same second without a word (scripts/notify: `if (file_exists($archive)) break;`), mail included: wait for the next
+  // second. $last is taken after notify returned, so it is not earlier than the second notify used.
+  static $last = 0;
+  if (time() <= $last) time_sleep_until($last + 1);
   $p = @proc_open([$bin, '-e', 'Lookout', '-s', lk_notify_text($m['subject'], LK_NOTIFY_SUBJECT), '-d', lk_notify_text($m['description'], LK_NOTIFY_DESC),
                    '-i', $m['importance'] === 'alert' ? 'alert' : 'warning', '-l', lk_notify_text($m['link'], 200)],
                   [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
-  return is_resource($p) && proc_close($p) === 0;
+  $ok = is_resource($p) && proc_close($p) === 0;
+  $last = time();
+  return $ok;
 }
 
 /* The hits of rules that got a new finding, grouped by the drive their line names (the first drive it names), else by
@@ -499,7 +507,7 @@ function lk_flush(array $hits, array $config, bool $notify = true): void {
   foreach ($new as $r) $newRules[$r['id']] = $r;
   $f = lk_run('notified.json');
   $sent = lk_read_json($f) ?? [];
-  $changed = false;
+  $send = [];
   foreach (lk_notify_groups($hits, $newRules) as $g => $grp) {
     // the cooldown is per rule and drive: a second drive with the same error is news
     $grp['hits'] = array_values(array_filter($grp['hits'], fn($h) => lk_notify_wanted($h[0], $config)));
@@ -508,10 +516,15 @@ function lk_flush(array $hits, array $config, bool $notify = true): void {
       $key = $grp['drive'] !== null ? $h[0]['id'] . ':' . md5($g) : '';
       if (lk_notify_due($h[0], $config, $sent, time(), $key)) $due = true;
     }
-    if (!$due) continue;
-    lk_notify(lk_notify_message($grp['hits'], $grp['drive']));
-    $changed = true;
+    if ($due) $send[] = $grp;
   }
+  // each notification can cost a second (see lk_notify): past LK_NOTIFY_MAX, the rest go out as one, without a drive
+  if (count($send) > LK_NOTIFY_MAX) {
+    $rest = array_splice($send, LK_NOTIFY_MAX - 1);
+    $send[] = ['drive' => null, 'hits' => array_merge(...array_column($rest, 'hits'))];
+  }
+  foreach ($send as $grp) lk_notify(lk_notify_message($grp['hits'], $grp['drive']));
+  $changed = (bool)$send;
   if ($changed) lk_write_atomic($f, json_encode($sent));
 }
 

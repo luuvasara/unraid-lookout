@@ -90,7 +90,7 @@ Subject: Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4
 Description: Drive: dev2 (unassigned, sdj, ST4000VN006, serial …4D27). The log calls it ata31.00. What: unreadable sector (medium error); read or write failed (I/O error). When: Dec 10 18:17:11 to Dec 10 18:17:14, 4 lines. Log: "Dec 10 18:17:11 kernel: ata31.00: error: { UNC }" "Dec 10 18:17:12 kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) ..." ... Do: The drive could not read a sector. ...
 ```
 
-One notification per drive (or per rule, when the line names no drive) within the cooldown, 6 hours by default; another drive with the same error gets its own. Mute on a finding stops the notifications of that rule; the finding is still listed. Quoted lines are cut at 300 bytes and carry no line breaks, control characters or angle brackets, because Unraid stores a notification one setting per line. They are mailed as they are, so a rule that matches lines with file names (the mover's, for example) mails those names too.
+One notification per drive (or per rule, when the line names no drive) within the cooldown, 6 hours by default; another drive with the same error gets its own. At most 5 go out at once, a second apart (Unraid keeps one notification per second and event); when more drives report in the same moment, the rest come together in the fifth. Mute on a finding stops the notifications of that rule; the finding is still listed. Quoted lines are cut at 300 bytes and carry no line breaks, control characters or angle brackets, because Unraid stores a notification one setting per line. They are mailed as they are, so a rule that matches lines with file names (the mover's, for example) mails those names too.
 
 ## Files
 

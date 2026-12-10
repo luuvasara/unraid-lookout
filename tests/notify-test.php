@@ -70,7 +70,9 @@ t('an unknown device: no drive line, no drive link, the line quoted', array_keys
 
 // ---- two drives in one flush: one notification each; the cooldown is per rule and drive ----
 $stub = "$root/notify"; $argvlog = "$root/notify.argv";
-file_put_contents($stub, "#!/bin/bash\nfor a in \"\$@\"; do printf '%s\\0' \"\$a\"; done >>" . escapeshellarg($argvlog) . "\nprintf '\\1' >>" . escapeshellarg($argvlog) . "\n");
+// like Unraid's notify: one file per event and epoch second, a second call in that second is dropped
+file_put_contents($stub, "#!/bin/bash\nf=" . escapeshellarg("$root/notify-") . "\$(date +%s)\n[ -e \"\$f\" ] && exit 0\n: > \"\$f\"\n"
+  . "for a in \"\$@\"; do printf '%s\\0' \"\$a\"; done >>" . escapeshellarg($argvlog) . "\nprintf '\\1' >>" . escapeshellarg($argvlog) . "\n");
 chmod($stub, 0755); putenv("LK_NOTIFY=$stub");
 $calls = function () use ($argvlog) {
   $out = [];
@@ -82,7 +84,7 @@ $two = hits_of($compiled, [$event[1], 'Dec 10 18:17:13 srv kernel: Buffer I/O er
 lk_flush($two, $cfg);
 $c = $calls();
 t('two drives, two notifications', count($c) === 2, json_encode($c));
-t('each names its own drive', $c && strpos($c[0][array_search('-s', $c[0]) + 1], 'sdj') !== false && strpos($c[1][array_search('-s', $c[1]) + 1], 'sdk') !== false);
+t('each names its own drive', count($c) === 2 && strpos($c[0][array_search('-s', $c[0]) + 1], 'sdj') !== false && strpos($c[1][array_search('-s', $c[1]) + 1], 'sdk') !== false);
 @unlink($argvlog);
 lk_flush(hits_of($compiled, ['Dec 10 18:30:00 srv kernel: Buffer I/O error on dev sdj, logical block 9, lost async page write'], time()), $cfg);
 t('the same rule on the same drive inside the cooldown: none', count($calls()) === 0, json_encode($calls()));
@@ -91,6 +93,21 @@ t('another rule on that drive: notified', count($calls()) === 1);
 @unlink($argvlog);
 lk_flush(hits_of($compiled, ['Dec 10 18:32:00 srv kernel: critical medium error, dev sdj, sector 99 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2'], time()), lk_clean_config(['muted' => ['io-error-generic']]));
 t('a muted rule sends nothing', count($calls()) === 0);
+
+// ---- many drives in one flush: at most LK_NOTIFY_MAX, the rest merged into the last; none lost to the same second ----
+@unlink($argvlog);
+$devs = ['sde', 'sdf', 'sdg', 'sdh', 'sdi', 'sdl', 'sdm'];
+$many = [];
+foreach ($devs as $i => $dv) $many[] = "Dec 10 18:33:0$i srv kernel: Buffer I/O error on dev $dv, logical block 0, async page read";
+$hm = hits_of($compiled, $many, time());
+t('control: the seven devices are seven drive groups', count(lk_notify_groups($hm, new_rules($hm))) === 7);
+lk_flush($hm, $cfg);
+$c = $calls();
+t('seven drives: ' . LK_NOTIFY_MAX . ' notifications', count($c) === LK_NOTIFY_MAX, (string)count($c));
+$all = implode("\n", array_map(fn($x) => $x[array_search('-d', $x) + 1] . $x[array_search('-s', $x) + 1], $c));
+t('every drive is in one of them', count(array_filter($devs, fn($dv) => strpos($all, "dev $dv") !== false || strpos($all, " on $dv") !== false)) === 7, $all);
+$lastD = $c ? end($c)[array_search('-d', end($c)) + 1] : '';
+t('the last one carries the rest, without a drive line', strpos($lastD, 'Drive:') === false && strpos($lastD, 'dev sdm') !== false, $lastD);
 
 // ---- hostile log lines: nothing outside the drive map's names reaches the drive part, nothing adds an ini key ----
 $E = "\x1b"; $B = "\x07";
