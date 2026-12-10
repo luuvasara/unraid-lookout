@@ -140,6 +140,11 @@ sense-key-medium-error	syslog	Nov  5 10:01:02 srv kernel: sd 1:0:0:0: [sdb] tag#
 disk-spin-up-fail	syslog	Nov  5 10:01:02 srv kernel: sd 1:0:0:0: [sdb] Spinning up disk... START_STOP FAILED
 disk-wrong-size	syslog	Nov  5 10:01:02 srv kernel: sd 1:0:0:0: [sdb] 4294967296 512-byte logical blocks: capacity 2.0 TB
 io-error-generic	syslog	Nov  5 10:01:02 srv kernel: I/O error, dev sdb, sector 1234 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2
+io-error-generic	syslog	Dec 10 18:17:12 srv kernel: critical medium error, dev sdc, sector 0 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2
+io-error-generic	syslog	Dec 10 18:17:12 srv kernel: Buffer I/O error on dev sdc, logical block 0, async page read
+io-error-generic	syslog	Dec 10 18:17:12 srv kernel: critical target error, dev sdc, sector 2048 op 0x1:(WRITE) flags 0x0 phys_seg 1 prio class 2
+ata-uncorrectable	syslog	Dec 10 18:17:11 srv kernel: ata2.00: error: { UNC }
+-ata-uncorrectable	syslog	Dec 10 18:17:11 srv kernel: ata2.00: error: { ICRC ABRT }
 usb-enclosure-disconnect	syslog	Nov  5 10:01:02 srv kernel: sd 1:0:0:0: [sdb] Device offline: not ready after error recovery
 btrfs-csum-failed	syslog	Nov  5 10:01:02 srv kernel: BTRFS warning (device sdb1): csum failed root 5 ino 257 off 4096 csum 0x1 expected csum 0x2 mirror 1
 btrfs-degraded	syslog	Nov  5 10:01:02 srv kernel: BTRFS info (device sdb1): allowing degraded mounts

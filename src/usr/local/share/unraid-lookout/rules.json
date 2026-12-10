@@ -245,7 +245,7 @@
       "id": "io-error-generic",
       "category": "disk",
       "name": "I/O error on block device",
-      "pattern": "kernel:.*(?:I/O error|Buffer I/O error).*dev\\s+(?:sd|nvme)",
+      "pattern": "kernel:.*(?:I/O error|Buffer I/O error|critical (?:medium|target|nexus|space allocation) error|timeout error|recoverable transport error).*dev\\s+(?:sd|nvme)",
       "log_sources": [
         "syslog"
       ],
@@ -253,7 +253,21 @@
       "setting_path": "Tools > SMART Reports",
       "config_file": "",
       "description": "Kernel reported an I/O error. Could be disk failure, cable issue, controller problem, or USB enclosure disconnecting.",
-      "recommendation": "Match the device name (sdX/nvmeXnY) to a specific disk. Check SMART data. Inspect physical connections. If USB, check controller and enclosure."
+      "recommendation": "Check the drive's SMART data and its cable and power. If it is a USB drive, check the controller and the enclosure."
+    },
+    {
+      "id": "ata-uncorrectable",
+      "category": "disk",
+      "name": "Drive reports an unreadable sector (UNC)",
+      "pattern": "kernel:.*\\bata\\d+(?:\\.\\d+)?: (?:error: )?\\{[^}]*\\bUNC\\b",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "critical",
+      "setting_path": "Tools > SMART Reports",
+      "config_file": "",
+      "description": "The drive itself said it could not read a sector (UNC, uncorrectable). Unlike a link reset or a CRC error, this comes from the platters or flash, not the cable.",
+      "recommendation": "Run a SMART extended test and look at Reallocated, Current Pending and Offline Uncorrectable. If those counts grow, copy what matters off the drive and replace it."
     },
     {
       "id": "nvme-controller-down",

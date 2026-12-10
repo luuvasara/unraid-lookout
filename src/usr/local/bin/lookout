@@ -66,8 +66,9 @@ function lk_daemon(): int {
         foreach (lk_match($compiled, $line, $name) as $r) {
           if ((LK_RANK[$r['severity'] ?? 'info'] ?? 0) < $min) continue;
           $k = "{$r['id']}:$name:" . lk_signature($line);
-          if (isset($pending[$k])) $pending[$k][4]++;
-          else $pending[$k] = [$r, $line, $name, time(), 1];
+          // [rule, first line, source, first read, count, last line, last read]: the notification quotes both ends
+          if (isset($pending[$k])) { $pending[$k][4]++; $pending[$k][5] = $line; $pending[$k][6] = time(); }
+          else $pending[$k] = [$r, $line, $name, time(), 1, $line, time()];
         }
       }
     }

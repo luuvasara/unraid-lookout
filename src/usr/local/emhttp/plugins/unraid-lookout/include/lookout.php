@@ -259,6 +259,13 @@ function lk_with_findings(callable $change): array {
  * slot, model and serial beside it. [['name' => as written, 'label' => 'cache (sdk, model, serial X)'], ...]. Read when a
  * finding is made, so it names the drive that had the name then. Empty when the package has no drive map. */
 function lk_drives(string $line): array {
+  $out = [];
+  foreach (lk_drive_scan($line) as $h) $out[] = ['name' => $h['name'], 'label' => DriveMap::label($h['drive'])];
+  return $out;
+}
+
+/* The kit's DriveMap::scan() of a line: [['name' => as written, 'drive' => record], ...], or [] without a drive map. */
+function lk_drive_scan(string $line): array {
   static $ready = null, $read = 0;
   if ($ready === null) {
     $lib = getenv('LK_DRIVEMAP') ?: __DIR__ . '/../kit/DriveMap.php';
@@ -267,12 +274,10 @@ function lk_drives(string $line): array {
   if (!$ready) return [];
   $map = DriveMap::shared();
   if (time() - $read > 60) { $map->refresh(); $read = time(); }   // a daemon runs for weeks; drives come and go
-  $out = [];
-  foreach ($map->scan($line) as $h) $out[] = ['name' => $h['name'], 'label' => DriveMap::label($h['drive'])];
-  return $out;
+  return $map->scan($line);
 }
 
-/* $hits: [[rule, line, source, epoch, count], ...]. The same message inside the dedup window counts on its finding. So
+/* $hits: [[rule, line, source, epoch, count, (last line, last epoch)], ...]. The same message inside the dedup window counts on its finding. So
  * does a flood: past LK_FLOOD_SIGNATURES different messages of one rule from one source in the window, they fold into
  * the newest finding of that rule. Returns [data, the rules that got a new finding]. */
 function lk_merge_hits(array $d, array $hits, int $window, int $max): array {
@@ -316,33 +321,171 @@ function lk_merge_hits(array $d, array $hits, int $window, int $max): array {
   return [$d, array_values($new)];
 }
 
-/* ---- notifications: one per rule per cooldown, through Unraid's own notify script ---- */
-function lk_notify_due(array $rule, array $config, array &$sent, int $now): bool {
+/* ---- notifications: one per drive (or per rule when no drive is named) per cooldown, through Unraid's own notify ---- */
+const LK_NOTIFY_SUBJECT = 120;   // bytes; Unraid shows the subject in one line of its notification list and the mail's subject
+const LK_NOTIFY_DESC = 1800;     // bytes; room for the drive, three quoted lines and the advice
+const LK_QUOTE_LINES = 3;        // log lines quoted in a notification; "+N more" for the rest
+const LK_QUOTE_BYTES = 300;      // bytes of each quoted line
+
+/* What a kernel line says happened, in words, with what to do about that kind of event. The rank picks the most telling
+ * of several lines: an unreadable sector says more than the I/O error that follows it. [pattern, what, advice, rank] */
+const LK_KINDS = [
+  ['/critical medium error|Sense Key\s*:\s*Medium Error|\{[^}]*\bUNC\b|Unrecovered read error/i', 'unreadable sector (medium error)',
+   'The drive could not read a sector. Run a SMART extended test and look at Reallocated, Current Pending and Offline Uncorrectable; if they grow, copy what matters off the drive and replace it.', 9],
+  ['/nvme\d*:.*(?:controller is down|Removing after probe failure|Disabling device after reset failure|failure state error detected|frozen state error detected)/i', 'NVMe drive dropped off the bus',
+   'Reseat the drive, check its temperature and firmware, and if it repeats try another slot or turn off NVMe power saving.', 9],
+  ['/critical target error|Sense Key\s*:\s*(?:Hardware Error|Aborted Command)/i', 'the drive failed the command (target error)',
+   'The drive itself reported the failure. Check its SMART data and run an extended self-test.', 8],
+  ['/\{[^}]*\bICRC\b|UDMA.?CRC|interface CRC/i', 'transfer checksum error (CRC, cable or port)',
+   'Usually the cable, backplane or port, not the drive: reseat or replace the data cable or try another port.', 8],
+  ['/SATA link down|Device offline|not ready after error recovery|softreset failed|device not ready/i', 'drive went offline (link down or not ready)',
+   'Check the drive\'s power and data cables, its power splitter or backplane; for a USB drive the enclosure and its power supply.', 7],
+  ['/critical nexus error|recoverable transport error|DID_(?:BAD_TARGET|NO_CONNECT|TIME_OUT)/i', 'connection to the drive lost (transport error)',
+   'Check the cable, the controller and, for a USB drive, the enclosure.', 7],
+  ['/nvme\d*:.*I\/O \d+ QID \d+ timeout|timeout error, dev|\btimed out\b/i', 'command timeout',
+   'Check cabling, power and temperature. A drive that times out again and again may be failing.', 6],
+  ['/hard resetting link|soft resetting link|COMRESET|link is slow|\bSError\b/i', 'SATA link reset',
+   'A link reset is usually the cable, power or controller: reseat or replace the cable and try another port.', 5],
+  ['/csum failed|checksum error/i', 'checksum mismatch in the file system',
+   'Run a scrub. If the errors stay on one device, check that drive\'s SMART data and test the memory.', 5],
+  ['/Buffer I\/O error|\bI\/O error\b/i', 'read or write failed (I/O error)', '', 3],
+];
+
+/* [what, advice, rank] of the most telling kind in a line; ['', '', 0] when none fits. */
+function lk_kind(string $line): array {
+  foreach (LK_KINDS as [$re, $what, $advice, $rank]) if (preg_match($re, $line) === 1) return [$what, $advice, $rank];
+  return ['', '', 0];
+}
+
+/* The time a log line carries ("Dec 10 18:17:12" from syslog, "2026-12-10 18:17:12" from an ISO stamp), else the time
+ * Lookout read it. Only digits, colons and a month name come from the line. */
+function lk_line_time(string $line, int $epoch): string {
+  if (preg_match('/^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d:\d\d:\d\d)\b/', $line, $m)) return "$m[1] $m[2] $m[3]";
+  if (preg_match('/^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)/', $line, $m)) return "$m[1] $m[2]";
+  return date('M j H:i:s', $epoch);
+}
+
+/* The line without its syslog date and host, which the notification gives once. */
+function lk_line_body(string $line): string {
+  return preg_replace('/^[A-Z][a-z]{2} +\d+ [\d:]+ \S+ /', '', $line) ?? $line;
+}
+
+/* Whether the settings want a notification for this rule at all: not off, not muted, severe enough. */
+function lk_notify_wanted(array $rule, array $config): bool {
   if ($config['notify'] === 'off' || in_array($rule['id'], $config['muted'], true)) return false;
   $rank = is_string($rule['severity'] ?? null) ? (LK_RANK[$rule['severity']] ?? 0) : 0;
-  if ($rank < LK_RANK[$config['notify']]) return false;
-  if ($now - ($sent[$rule['id']] ?? 0) < $config['notify_cooldown']) return false;
-  $sent[$rule['id']] = $now;
+  return $rank >= LK_RANK[$config['notify']];
+}
+
+/* Wanted and outside the cooldown of $key (the rule id, or rule and drive); records the send in $sent. */
+function lk_notify_due(array $rule, array $config, array &$sent, int $now, string $key = ''): bool {
+  if (!lk_notify_wanted($rule, $config)) return false;
+  $k = $key === '' ? $rule['id'] : $key;
+  if ($now - ($sent[$k] ?? 0) < $config['notify_cooldown']) return false;
+  $sent[$k] = $now;
   return true;
 }
 
-/* The notification carries the rule's own text, never the log line: that can hold what anyone typed at a login prompt.
- * It goes as an argument list, no shell. Unraid's notify writes subject and description into an ini file, one key per
- * line (so no line breaks), shows them in its own page and mails them (so no < or >: a rule's "<poolName>" becomes
- * "‹poolName›"), and short. */
+/* Text for Unraid's notify. It writes subject and description into an ini file, one key per line, escaping only " and \
+ * (webGui/scripts/notify, ini_encode_value), shows them in its own page and mails them. So: no line breaks or control
+ * characters (a line break starts a new key), no < or > (a rule's "<poolName>" becomes "‹poolName›"), no "${" (PHP's
+ * ini parser expands ${NAME} inside double quotes), and short. Quoted log lines go through here like the rule text. */
 function lk_notify_text($s, int $max): string {
   $s = lk_clean(preg_replace('/[\r\n]+/', ' ', is_string($s) ? $s : '') ?? '', $max * 2);
-  $s = str_replace(['<', '>'], ["\u{2039}", "\u{203A}"], $s);
+  $s = str_replace(['<', '>', '${'], ["\u{2039}", "\u{203A}", '$ {'], $s);
   return lk_cut(trim(preg_replace('/ {2,}/', ' ', $s) ?? ''), $max);
 }
 
-function lk_notify(array $rule): bool {
+/* One notification from the hits of one drive (or of one rule when no drive is named): which drive, what happened,
+ * when and how often, the log lines themselves (at most LK_QUOTE_LINES, each LK_QUOTE_BYTES), and what to do.
+ * $hits: [[rule, line, source, first epoch, count, last line, last epoch], ...] in the order they were read.
+ * $drive: ['name' => as the log wrote it, 'drive' => DriveMap record] or null.
+ * Returns ['subject', 'description', 'importance', 'link']. Every part has been through lk_notify_text(). */
+function lk_notify_message(array $hits, ?array $drive): array {
+  $rules = []; $count = 0; $first = null; $last = null; $lines = [];
+  foreach ($hits as $h) {
+    [$r, $line, , $when, $n] = $h;
+    $lastLine = $h[5] ?? $line; $lastWhen = $h[6] ?? $when;
+    $rules[$r['id']] = $r;
+    if (!isset($lines[$line])) $count += $n;   // a line two rules match counts once
+    if ($first === null || $when < $first[0]) $first = [$when, lk_line_time($line, $when)];
+    if ($last === null || $lastWhen >= $last[0]) $last = [$lastWhen, lk_line_time($lastLine, $lastWhen)];
+    foreach (array_unique([$line, $lastLine]) as $l) if (!isset($lines[$l])) $lines[$l] = [count($lines), lk_kind($l), lk_line_time($l, $when)];
+  }
+  $rules = array_values($rules);
+  usort($rules, fn($a, $b) => (LK_RANK[$b['severity'] ?? 'info'] ?? 0) <=> (LK_RANK[$a['severity'] ?? 'info'] ?? 0));
+  $rule = $rules[0];
+  // the first line, then the most telling of the rest: a kind not quoted yet before another line of a kind already there
+  $order = array_keys($lines);
+  $quote = array_slice($order, 0, 1);
+  $rest = array_slice($order, 1);
+  while (count($quote) < LK_QUOTE_LINES && $rest) {
+    $shown = array_map(fn($l) => $lines[$l][1][0], $quote);
+    usort($rest, fn($a, $b) => [!in_array($lines[$b][1][0], $shown, true), $lines[$b][1][2], -$lines[$b][0]]
+                            <=> [!in_array($lines[$a][1][0], $shown, true), $lines[$a][1][2], -$lines[$a][0]]);
+    $quote[] = array_shift($rest);
+  }
+  usort($quote, fn($a, $b) => $lines[$a][0] <=> $lines[$b][0]);   // quoted in the order they were logged
+  $more = count($order) - count($quote);
+  // the kinds of event, most telling first
+  $kinds = [];
+  foreach ($lines as [, $k]) if ($k[0] !== '') $kinds[$k[0]] = $k;
+  uasort($kinds, fn($a, $b) => $b[2] <=> $a[2]);
+  $top = $kinds ? reset($kinds) : null;
+  $what = $top ? implode('; ', array_slice(array_keys($kinds), 0, 2)) : (is_string($rule['name'] ?? null) ? $rule['name'] : 'finding');
+
+  $name = '';
+  if ($drive !== null && preg_match('#^[A-Za-z0-9_.:+/-]{1,64}$#', (string)$drive['name'])) $name = (string)$drive['name'];
+  $label = $drive !== null ? DriveMap::label($drive['drive'], ['serial' => 'tail']) : '';
+  $subject = 'Lookout: ' . ($top ? $top[0] : (is_string($rule['name'] ?? null) ? $rule['name'] : 'finding'));
+  if ($label !== '') $subject .= " on $label";
+
+  $parts = [];
+  if ($label !== '') $parts[] = "Drive: $label." . ($name !== '' && !in_array($name, [$drive['drive']['device'], $drive['drive']['slot']], true) ? " The log calls it $name." : '');
+  $parts[] = "What: $what" . (count($rules) > 1 || !$top ? '' : ' (rule: ' . (is_string($rule['name'] ?? null) ? $rule['name'] : $rule['id']) . ')') . '.';
+  $parts[] = 'When: ' . ($count > 1 && $first[1] !== $last[1] ? "$first[1] to $last[1], $count lines" : $first[1] . ($count > 1 ? ", $count lines" : '')) . '.';
+  $q = [];
+  foreach ($quote as $l) $q[] = '"' . lk_notify_text($lines[$l][2] . ' ' . lk_line_body($l), LK_QUOTE_BYTES) . '"';
+  $parts[] = 'Log: ' . implode(' ', $q) . ($more > 0 ? " +$more more." : '');
+  $advice = $top && $top[1] !== '' ? $top[1] : (is_string($rule['recommendation'] ?? null) ? $rule['recommendation'] : '');
+  if ($advice !== '') $parts[] = "Do: $advice";
+  if (count($rules) > 1) $parts[] = 'Rules: ' . implode(', ', array_map(fn($r) => is_string($r['name'] ?? null) ? $r['name'] : $r['id'], $rules)) . '.';
+
+  $link = '/Settings/Lookout';
+  if ($name !== '' && $drive !== null && preg_match('/^[a-z0-9]{1,32}$/', (string)$drive['drive']['device'])) $link .= '?drive=' . $drive['drive']['device'];
+  return [
+    'subject' => lk_notify_text($subject, LK_NOTIFY_SUBJECT),
+    'description' => lk_notify_text(implode(' ', $parts), LK_NOTIFY_DESC),
+    'importance' => array_filter($rules, fn($r) => ($r['severity'] ?? '') === 'critical') ? 'alert' : 'warning',
+    'link' => $link,
+  ];
+}
+
+/* Sends one message from lk_notify_message(), or a rule alone. As an argument list, no shell. */
+function lk_notify(array $msgOrRule): bool {
+  $m = isset($msgOrRule['subject'], $msgOrRule['description']) ? $msgOrRule : [
+    'subject' => lk_notify_text('Lookout: ' . (is_string($msgOrRule['name'] ?? null) ? $msgOrRule['name'] : 'finding'), LK_NOTIFY_SUBJECT),
+    'description' => lk_notify_text($msgOrRule['recommendation'] ?? '', LK_NOTIFY_DESC),
+    'importance' => ($msgOrRule['severity'] ?? '') === 'critical' ? 'alert' : 'warning', 'link' => '/Settings/Lookout'];
   $bin = getenv('LK_NOTIFY') ?: '/usr/local/emhttp/webGui/scripts/notify';
-  $importance = ($rule['severity'] ?? '') === 'critical' ? 'alert' : 'warning';
-  $p = @proc_open([$bin, '-e', 'Lookout', '-s', lk_notify_text('Lookout: ' . (is_string($rule['name'] ?? null) ? $rule['name'] : 'finding'), 120),
-                   '-d', lk_notify_text($rule['recommendation'] ?? '', 500), '-i', $importance, '-l', '/Settings/Lookout'],
+  $p = @proc_open([$bin, '-e', 'Lookout', '-s', lk_notify_text($m['subject'], LK_NOTIFY_SUBJECT), '-d', lk_notify_text($m['description'], LK_NOTIFY_DESC),
+                   '-i', $m['importance'] === 'alert' ? 'alert' : 'warning', '-l', lk_notify_text($m['link'], 200)],
                   [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
   return is_resource($p) && proc_close($p) === 0;
+}
+
+/* The hits of rules that got a new finding, grouped by the drive their line names (the first drive it names), else by
+ * rule: [['drive' => scan hit|null, 'hits' => [...]], ...]. */
+function lk_notify_groups(array $hits, array $newRules): array {
+  $groups = [];
+  foreach ($hits as $h) {
+    if (!isset($newRules[$h[0]['id']])) continue;
+    $d = lk_drive_scan((string)$h[1])[0] ?? null;
+    $g = $d !== null ? 'drive:' . $d['drive']['key'] : 'rule:' . $h[0]['id'];
+    if (!isset($groups[$g])) $groups[$g] = ['drive' => $d, 'hits' => []];
+    $groups[$g]['hits'][] = $h;
+  }
+  return $groups;
 }
 
 function lk_flush(array $hits, array $config, bool $notify = true): void {
@@ -352,11 +495,22 @@ function lk_flush(array $hits, array $config, bool $notify = true): void {
     return $d;
   });
   if (!$new || !$notify) return;
+  $newRules = [];
+  foreach ($new as $r) $newRules[$r['id']] = $r;
   $f = lk_run('notified.json');
   $sent = lk_read_json($f) ?? [];
   $changed = false;
-  foreach ($new as $r) {
-    if (lk_notify_due($r, $config, $sent, time())) { lk_notify($r); $changed = true; }
+  foreach (lk_notify_groups($hits, $newRules) as $g => $grp) {
+    // the cooldown is per rule and drive: a second drive with the same error is news
+    $grp['hits'] = array_values(array_filter($grp['hits'], fn($h) => lk_notify_wanted($h[0], $config)));
+    $due = false;
+    foreach ($grp['hits'] as $h) {
+      $key = $grp['drive'] !== null ? $h[0]['id'] . ':' . md5($g) : '';
+      if (lk_notify_due($h[0], $config, $sent, time(), $key)) $due = true;
+    }
+    if (!$due) continue;
+    lk_notify(lk_notify_message($grp['hits'], $grp['drive']));
+    $changed = true;
   }
   if ($changed) lk_write_atomic($f, json_encode($sent));
 }

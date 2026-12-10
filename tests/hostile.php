@@ -165,5 +165,5 @@ t('notify: nothing from the text ran as a command', !file_exists($pwn));
 t('notify: no newline or control character in any argument (Unraid writes them into an ini file, one key per line)', $args && !array_filter($args, 'has_controls'), substr(json_encode($args), 0, 400));
 t('notify: no < or > in the subject or the description (Unraid shows them in its own page)', $args && !array_filter($args, fn($a) => strpbrk($a, '<>') !== false), substr(json_encode($args), 0, 400));
 $si = array_search('-s', $args, true); $di = array_search('-d', $args, true);
-t('notify: subject at most 120 and description at most 500 bytes', $si !== false && $di !== false && strlen($args[$si + 1]) <= 120 && strlen($args[$di + 1]) <= 500);
+t('notify: subject at most 120 and description at most ' . LK_NOTIFY_DESC . ' bytes', $si !== false && $di !== false && strlen($args[$si + 1]) <= 120 && strlen($args[$di + 1]) <= LK_NOTIFY_DESC);
 exit($fail);

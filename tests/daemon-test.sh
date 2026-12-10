@@ -33,7 +33,10 @@ $BIN stop >/dev/null; wait "$DPID"
 n=$($BIN findings json | php -r '$d=json_decode(stream_get_contents(STDIN),true); $c=0; foreach($d["findings"] as $f) if($f["rule_id"]==="btrfs-dev-missing") $c+=$f["repeat_count"]; echo $c;')
 [ "$n" = 2 ] && ok "lines from before the start and after it count: $n" || bad "count $n"
 [ "$(wc -l <"$W/notify.log")" = 2 ] && ok "one notification per rule, for the new lines only" || bad "notifications: $(cat "$W/notify.log" 2>&1)"
-grep -qE 'onerror|pwned|script|touch|sdc1' "$W/notify.log" && bad "log text in the notification" || ok "the notification carries no log text"
+# the notification quotes the matched lines (2026.12.10), made safe: no control character (printf %q writes one as \E,
+# \n, \r, \a ... or \001-\037; UTF-8 shows as \3xx \2xx), no < or >, and the line is there
+grep -qF 'Log: "' "$W/notify.log" && ok "the notification quotes the log line" || bad "no quoted line: $(cat "$W/notify.log")"
+grep -qE '[<>]|\\([Eabfnrtv]|0[0-3][0-7])' "$W/notify.log" && bad "markup or a control character in the notification: $(cat "$W/notify.log")" || ok "the quoted line has no markup or control character"
 [ ! -e "$W/pwned1" ] && [ ! -e "$W/pwned2" ] && ok "shell syntax in a log line ran nothing" || bad "a log line ran a command"
 F=$W/var/local/emhttp/plugins/unraid-lookout/findings.json
 grep -q 'pwned1' "$F" && ok "the hostile line is a finding" || bad "hostile line not listed"

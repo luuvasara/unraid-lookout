@@ -28,8 +28,8 @@ $lk_rows = [
   ['Max Findings:', $lk_num('max_findings', 10, 5000), 'How many findings are kept; the oldest go first. ex. 500. Raise it to keep a longer history.'],
   ['Dedup Window (sec):', $lk_num('dedup_window', 0, 86400), 'The same message within this time counts on one finding. ex. 300 (5 minutes). Raise it if a slowly repeating message fills the list.'],
   null,
-  ['Notifications:', $lk_sel('notify', ['off' => 'Off', 'critical' => 'Critical findings', 'warning' => 'Warning and critical findings']), 'Sends an Unraid notification for a new finding. ex. Critical findings, so that only what needs action reaches you.'],
-  ['Notify again after (sec):', $lk_num('notify_cooldown', 300, 604800), 'One notification per rule in this time. ex. 21600 (6 hours), so a repeating error does not fill your inbox. Mute a rule on the Findings tab to stop its notifications.'],
+  ['Notifications:', $lk_sel('notify', ['off' => 'Off', 'critical' => 'Critical findings', 'warning' => 'Warning and critical findings']), 'Sends an Unraid notification for a new finding: which drive, what happened, when, the log lines and what to do. ex. Critical findings, so that only what needs action reaches you.'],
+  ['Notify again after (sec):', $lk_num('notify_cooldown', 300, 604800), 'One notification per rule and drive in this time. ex. 21600 (6 hours), so a repeating error does not fill your inbox, while a second drive with the same error still gets its own. Mute a rule on the Findings tab to stop its notifications.'],
   ["Read the previous boot's log:", $lk_box('read_previous'), 'Checks the log saved at the last shutdown, once per boot. ex. on, so errors from before this start show up too. Turn it off if you do not keep that log.'],
 ];
 foreach ($lk_rows as $r):

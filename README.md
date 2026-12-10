@@ -83,7 +83,14 @@ The same message inside the dedup window (300 seconds by default) counts on one 
 
 ## Notifications
 
-Settings, Notifications: off, critical findings (default), or warning and critical findings. One notification per rule within the cooldown, 6 hours by default. Mute on a finding stops the notifications of that rule; the finding is still listed. A notification carries the rule's text, not the log line.
+Settings, Notifications: off, critical findings (default), or warning and critical findings. A notification says which drive (slot, kernel name, model and the last 4 characters of the serial, as the Drives tab names it), what happened (for example an unreadable sector or a SATA link reset), the first and last time and how many lines, quotes up to 3 of the log lines, and what to do for that kind of event. Its link opens the Drives tab on that drive. Example:
+
+```
+Subject: Lookout: unreadable sector (medium error) on dev2 (unassigned, sdj, ST4000VN006, serial …4D27)
+Description: Drive: dev2 (unassigned, sdj, ST4000VN006, serial …4D27). The log calls it ata31.00. What: unreadable sector (medium error); read or write failed (I/O error). When: Dec 10 18:17:11 to Dec 10 18:17:14, 4 lines. Log: "Dec 10 18:17:11 kernel: ata31.00: error: { UNC }" "Dec 10 18:17:12 kernel: critical medium error, dev sdj, sector 0 op 0x0:(READ) ..." ... Do: The drive could not read a sector. ...
+```
+
+One notification per drive (or per rule, when the line names no drive) within the cooldown, 6 hours by default; another drive with the same error gets its own. Mute on a finding stops the notifications of that rule; the finding is still listed. Quoted lines are cut at 300 bytes and carry no line breaks, control characters or angle brackets, because Unraid stores a notification one setting per line. They are mailed as they are, so a rule that matches lines with file names (the mover's, for example) mails those names too.
 
 ## Files
 
