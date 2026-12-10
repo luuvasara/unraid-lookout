@@ -8,7 +8,7 @@ Copied by the build from the <CHANGES> block of unraid-lookout.plg; edit the .pl
 - The notification's link opens the Drives tab and finds that drive.
 - Fix: two Lookout notifications in the same second lost the second one, mail included, because Unraid names a notification by its event and second and skips one that exists. Lookout now waits for the next second. At most 5 notifications go out at once; when more drives report in the same moment, the rest come together in the fifth.
 - Rule "I/O error on block device" also matches the kernel's "critical medium error", "critical target error", "timeout error" and similar lines. New rule "Drive reports an unreadable sector (UNC)".
-- Drives tab: a drive in Unraid's unassigned list says "unassigned" beside its slot (dev1).
+- Drives tab: the find result says "unassigned" beside the slot of a drive in Unraid's unassigned list, for example "sdh → dev1 (unassigned, sdh, …)".
 ## 2026.11.21
 - Fix: a request that failed (the session ended, a server error, no answer) showed nothing. Save settings looked the same whether the settings were saved or not, and Start/Stop Daemon, Reload Rules, Ack, Acknowledge All, Clear All and Mute did nothing visible. Each now says what failed and why (example: Reload rules failed: the server answered HTTP 500).
 - Fix: when the server answered with a login page (the session had ended), Ack marked the finding as acknowledged on the page although nothing had changed on the server; Acknowledge All and Clear All had the same flaw. The page now keeps the list as it was and says that the session may have ended.
