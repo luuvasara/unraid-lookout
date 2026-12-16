@@ -189,15 +189,91 @@
       "id": "ata-link-slow",
       "category": "disk",
       "name": "SATA link slow to respond / speed downgrade",
-      "pattern": "ata\\d+.*(?:link is slow|COMRESET|SError|hard reset|soft reset|SATA link down \\(SStatus [1-9a-f])",
+      "pattern": "ata\\d+.*(?:link is slow|COMRESET|SError|hard reset|soft reset|limiting SATA link speed|SATA link down \\(SStatus [0-9a-f]*1 )",
       "log_sources": [
         "syslog"
       ],
       "severity": "warning",
       "setting_path": "Tools > SMART Reports",
       "config_file": "",
-      "description": "Almost always a bad SATA PCIe expansion card or cable issue, not drive failure. The link renegotiates down to a slower speed due to communication errors.",
+      "description": "The SATA link had errors and was reset or slowed down, or a drive is on the port but the link to it is down (SStatus ending in 1). Almost always a bad SATA PCIe expansion card or cable, not drive failure. A port with nothing on it (SStatus 0, or 4 when the controller has switched it off) is not reported.",
       "recommendation": "Replace the SATA expansion card. Replace cables. Try the drive on the motherboard's built-in SATA ports. Disable SATA hot-plug in BIOS if not needed."
+    },
+    {
+      "id": "ata-model-mismatch",
+      "category": "disk",
+      "name": "Drive went away: another device answered on its port",
+      "pattern": "kernel:.*\\bata\\d+\\.\\d+: (?:model number|serial number|firmware revision) mismatch",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "warning",
+      "always_notify": true,
+      "setting_path": "Main",
+      "config_file": "",
+      "description": "The kernel checked the drive again and something else answered on its port, often the bridge chip of a port multiplier or enclosure ('ASMT109x- Config'). The line names the drive's model before the '!='. The drive is gone from the server; 'revalidation failed' and 'detaching' usually follow. This is also what removing a drive from such an enclosure looks like.",
+      "recommendation": "If you removed the drive, there is nothing to do. If not, check its data cable and power, the backplane or enclosure and its power supply; to get it back, reboot or power-cycle its enclosure, then run a SMART extended test before trusting it again."
+    },
+    {
+      "id": "ata-revalidation-failed",
+      "category": "disk",
+      "name": "Drive went away: the kernel could not identify it again",
+      "pattern": "kernel:.*\\bata\\d+\\.\\d+: revalidation failed",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "warning",
+      "always_notify": true,
+      "setting_path": "Main",
+      "config_file": "",
+      "description": "After a link reset the kernel asks the drive who it is. It got no or a wrong answer, so it takes the drive off the server: its block device and everything on it are gone until it is found again. Pulling a drive out gives the same line.",
+      "recommendation": "If you removed the drive, there is nothing to do. If not, check its data cable and power, the backplane or enclosure and its power supply; to get it back, reboot or power-cycle its enclosure, then run a SMART extended test before trusting it again."
+    },
+    {
+      "id": "ata-device-disabled",
+      "category": "disk",
+      "name": "Drive disabled by the kernel",
+      "pattern": "kernel:.*\\bata\\d+\\.\\d+: disable device",
+      "exclude_previous": "\\bunsupported device, disabling",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "warning",
+      "always_notify": true,
+      "setting_path": "Main",
+      "config_file": "",
+      "description": "The kernel gave up on the drive after errors, a failed revalidation or a removal, and disabled it. Reads and writes to it fail from now on. The same words at boot right after 'unsupported device, disabling' are the config device of a port multiplier, which is harmless and not reported.",
+      "recommendation": "If you removed the drive, there is nothing to do. If not, check its data cable and power, the backplane or enclosure and its power supply; to get it back, reboot or power-cycle its enclosure, then run a SMART extended test before trusting it again."
+    },
+    {
+      "id": "ata-device-detached",
+      "category": "disk",
+      "name": "Drive went away: the kernel detached it",
+      "pattern": "kernel:.*\\bata\\d+\\.\\d+: detaching \\(SCSI",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "warning",
+      "always_notify": true,
+      "setting_path": "Main",
+      "config_file": "",
+      "description": "The kernel removed the drive's device: the drive and its partitions are no longer on the server, even when the port's link still shows up. A drive you removed on purpose ends the same way.",
+      "recommendation": "If you removed the drive, there is nothing to do. If not, check its data cable and power, the backplane or enclosure and its power supply; to get it back, reboot or power-cycle its enclosure, then run a SMART extended test before trusting it again."
+    },
+    {
+      "id": "emhttpd-device-offline",
+      "category": "disk",
+      "name": "Unraid sees a drive offline",
+      "pattern": "emhttpd: offline: ",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "warning",
+      "always_notify": true,
+      "setting_path": "Main",
+      "config_file": "",
+      "description": "When Unraid scanned its drives it found this one offline, which is how a drive the kernel has dropped, or one that was pulled out, looks.",
+      "recommendation": "If you removed the drive, there is nothing to do. If not, check its data cable and power, the backplane or enclosure and its power supply; to get it back, reboot or power-cycle its enclosure, then run a SMART extended test before trusting it again."
     },
     {
       "id": "shucked-drive-no-power",
@@ -583,17 +659,38 @@
     {
       "id": "docker-oom-killed",
       "category": "docker",
-      "name": "Container killed by OOM",
+      "name": "Out of memory: a process was killed",
       "pattern": "(?:Out of memory|oom-kill|oom_reaper|invoked oom-killer)",
       "log_sources": [
         "syslog"
       ],
       "severity": "critical",
-      "setting_path": "Settings > Docker > Container memory limits",
+      "setting_path": "Docker > (container) > Edit > Advanced View > Extra Parameters",
       "config_file": "",
-      "description": "Often caused by Plex Transcoder (can consume 50+ GB when transcoding to /tmp in RAM), unraid-api Connect plugin (known memory leak consuming 2+ GB), or multiple container reconfigurations stacking resource spikes.",
-      "recommendation": "Identify the memory hog with 'docker stats'. For Plex: configure transcoding to use a disk-backed temp dir, NOT /tmp. For unraid-api: restart the Connect plugin. Set memory limits on containers.",
+      "context": "oom",
+      "description": "The kernel killed a process because memory ran out: either the whole server ran out, or a container hit its own memory limit. The notification says which, names the container (looked up when the line was read, so it stays named after the container is recreated), VM or program, its memory limit, how much it used, and whether the server hung before the kill.",
+      "recommendation": "'docker stats' and 'top' show what uses the memory now. Set a memory limit on containers that grow (Docker tab, Edit, Advanced View, Extra Parameters: --memory=6g).",
       "exclude_pattern": "Fix Common Problems"
+    },
+    {
+      "id": "webgui-stalled",
+      "category": "system",
+      "name": "Web GUI stalled: workers killed, Docker timing out",
+      "pattern": "php-fpm\\[\\d+\\]: \\[WARNING\\] \\[pool [^\\]]{1,40}\\] child \\d+ exited on signal 9 \\(SIGKILL\\)|level=error msg=\"[^\"]{1,80}\" error=\"context deadline exceeded\"|level=error msg=\"ttrpc: received message on inactive stream\"",
+      "log_sources": [
+        "syslog",
+        "docker"
+      ],
+      "severity": "critical",
+      "setting_path": "Docker > (container) > Edit > Advanced View > Extra Parameters",
+      "config_file": "",
+      "rate": {
+        "count": 10,
+        "seconds": 600,
+        "gap": 1800
+      },
+      "description": "The server could not keep up: the web GUI's PHP workers (php-fpm) were killed again and again, or Docker's containerd timed out on its own calls (context deadline exceeded), 10 or more times within 10 minutes. One such line alone is common; a pile of them means the web GUI and Docker stalled. The finding's first and last time are when the burst started and when it ended (30 minutes without such a line).",
+      "recommendation": "Check memory first, during or right after a stall: Dashboard, Memory (or 'free -m': little available), 'cat /proc/pressure/memory' (full avg10 above 0 means programs waited for memory) and 'docker stats --no-stream' (a container that grows). A server short of memory can stall for a long time without the kernel killing anything, so no out-of-memory line does not rule it out. Set a memory limit on the container that grows (Docker tab, Edit, Advanced View, Extra Parameters: --memory=4g). If memory was fine, look at disk wait (wa in 'top') and at what started just before."
     },
     {
       "id": "docker-service-failed",

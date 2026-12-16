@@ -46,12 +46,17 @@
         return new Promise(function(resolve, reject) {
             function failed(xhr) {
                 if (action === 'getFindings') { reject(xhr); return; }
-                var why = xhr && xhr.notJson ? 'the answer was not the expected one (the session may have ended: reload the page)'
+                var why = xhr && xhr.refused ? xhr.refused
+                    : xhr && xhr.notJson ? 'the answer was not the expected one (the session may have ended: reload the page)'
                     : (xhr && xhr.status ? 'the server answered HTTP ' + xhr.status : 'no answer from the server');
                 note(null, actionName(action, extra || {}) + ' failed: ' + why + '.');
             }
             $.post(ajaxURL, data).then(function(d) {
-                if (d && typeof d === 'object') resolve(d); else failed({ notJson: true });
+                if (!d || typeof d !== 'object') failed({ notJson: true });
+                // the endpoint refused (it could not write): a failure with its reason, not a success. An ok:false
+                // without an error text (daemonControl) carries its own output, which the caller shows.
+                else if (d.ok === false && d.error) failed({ refused: String(d.error) });
+                else resolve(d);
             }, failed);
         });
     }
@@ -73,18 +78,40 @@
         });
     }
 
+    // One row per rule, source and message: the same message seen again after the dedup window, and every missing file
+    // of one VM, are one row with how often and since when. The members are newest first.
+    function groupFindings(list) {
+        var groups = [], byKey = {};
+        list.forEach(function(f) {
+            var k = [f.rule_id, f.log_source, f.vm ? 'vm:' + f.vm : (f.dedup_key || f.id)].join('\u0000');
+            if (!byKey[k]) { byKey[k] = { members: [] }; groups.push(byKey[k]); }
+            byKey[k].members.push(f);
+        });
+        var when = function(f) { return String(f.last_seen || f.timestamp || ''); };
+        groups.forEach(function(g) {
+            g.members.sort(function(a, b) { return when(b).localeCompare(when(a)); });
+            g.f = g.members[0];
+            g.count = g.members.reduce(function(n, m) { return n + (m.repeat_count > 0 ? m.repeat_count : 1); }, 0);
+            g.first = g.members.reduce(function(t, m) { var x = String(m.timestamp || m.last_seen || ''); return x < t ? x : t; }, when(g.f));
+            g.lines = {}; g.members.forEach(function(m) { g.lines[m.dedup_key || m.log_line] = 1; });
+            g.acked = g.members.every(function(m) { return m.acknowledged; });
+            g.flood = g.members.some(function(m) { return m.flood; });
+        });
+        groups.sort(function(a, b) { return when(b.f).localeCompare(when(a.f)); });
+        return groups;
+    }
+
     function renderFindings() {
         var tbody = el('findings-body');
         while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
 
-        var filtered = currentFindings.filter(function(f) {
+        var filtered = groupFindings(currentFindings.filter(function(f) {
             if (!currentFilter.showAck && f.acknowledged) return false;
             if (currentFilter.severity !== 'all' && f.severity !== currentFilter.severity) return false;
             if (currentFilter.category !== 'all' && f.category !== currentFilter.category) return false;
             if (currentFilter.source !== 'all' && f.log_source !== currentFilter.source) return false;
             return true;
-        });
-        filtered.sort(function(a, b) { return (b.last_seen || b.timestamp).localeCompare(a.last_seen || a.timestamp); });
+        }));
 
         if (filtered.length === 0) {
             var tr = document.createElement('tr');
@@ -98,9 +125,10 @@
             return;
         }
 
-        filtered.forEach(function(f) {
+        filtered.forEach(function(g) {
+            var f = g.f;
             var tr = document.createElement('tr');
-            tr.className = 'lk-sev-' + f.severity + (f.acknowledged ? ' lk-ack' : '');
+            tr.className = 'lk-sev-' + f.severity + (g.acked ? ' lk-ack' : '');
 
             var tdSev = document.createElement('td');
             var badge = makeEl('span', 'lk-sev-badge lk-sev-badge-' + f.severity, f.severity.toUpperCase());
@@ -110,8 +138,8 @@
             var tdTime = makeEl('td', 'lk-ts');
             var ts = localTime(f.last_seen || f.timestamp);
             tdTime.appendChild(document.createTextNode(ts));
-            if (f.repeat_count > 1) {
-                var rpt = makeEl('span', 'lk-repeat', 'x' + f.repeat_count);
+            if (g.count > 1) {
+                var rpt = makeEl('span', 'lk-repeat', 'x' + g.count);
                 tdTime.appendChild(document.createTextNode(' '));
                 tdTime.appendChild(rpt);
             }
@@ -126,41 +154,64 @@
                 rec.appendChild(document.createTextNode(f.recommendation));
                 tdName.appendChild(rec);
             }
-            (f.drives || []).forEach(function(d) {
-                var dr = makeEl('div', 'lk-drive');
-                dr.appendChild(makeEl('span', 'lk-rec-label', 'Drive: '));
-                dr.appendChild(document.createTextNode(d.name + ' is ' + d.label));
-                tdName.appendChild(dr);
+            var seenDrive = {};
+            g.members.forEach(function(m) {
+                (m.drives || []).forEach(function(d) {
+                    var text = d.missing ? d.name + ' was ' + d.label + ' (not on the server now)' : d.name + ' is ' + d.label;
+                    if (seenDrive[text]) return;
+                    seenDrive[text] = 1;
+                    var dr = makeEl('div', 'lk-drive');
+                    dr.appendChild(makeEl('span', 'lk-rec-label', 'Drive: '));
+                    dr.appendChild(document.createTextNode(text));
+                    tdName.appendChild(dr);
+                });
             });
+            if (f.vm) {
+                var vm = makeEl('div', 'lk-drive');
+                vm.appendChild(makeEl('span', 'lk-rec-label', 'VM: '));
+                vm.appendChild(document.createTextNode(f.vm));
+                tdName.appendChild(vm);
+            }
+            if (g.members.length > 1) {
+                var nLines = Object.keys(g.lines).length;
+                tdName.appendChild(makeEl('div', 'lk-group', g.members.length + ' entries' + (nLines > 1 ? ' with ' + nLines + ' different log lines' : ' of the same log line')
+                    + ', first ' + localTime(g.first) + ', last ' + localTime(f.last_seen || f.timestamp)));
+            }
             var where = [f.category, f.setting_path, f.config_file].filter(Boolean).join(' · ');
             if (where) tdName.appendChild(makeEl('div', 'lk-setting', where));
             tr.appendChild(tdName);
 
-            tr.appendChild(makeEl('td', null, f.log_source + (f.flood ? ' (flood)' : '')));
+            tr.appendChild(makeEl('td', null, f.log_source + (g.flood ? ' (flood)' : '')));
 
             var tdAct = document.createElement('td');
-            if (!f.acknowledged) {
+            if (!g.acked) {
                 var ackBtn = makeEl('button', 'lk-btn lk-btn-xs', 'Ack');
-                ackBtn.addEventListener('click', (function(fid) {
-                    return function() { acknowledgeOne(fid); };
-                })(f.id));
+                if (g.members.length > 1) ackBtn.title = 'Acknowledge all ' + g.members.length + ' entries of this row';
+                ackBtn.addEventListener('click', (function(ids) {
+                    return function() { acknowledgeOne(ids); };
+                })(g.members.filter(function(m) { return !m.acknowledged; }).map(function(m) { return m.id; })));
                 tdAct.appendChild(ackBtn);
                 tdAct.appendChild(document.createTextNode(' '));
             }
             var logBtn = makeEl('button', 'lk-btn lk-btn-xs', 'Log');
-            logBtn.title = 'Show log line';
-            logBtn.addEventListener('click', (function(line, row) {
+            logBtn.title = g.members.length > 1 ? 'Show the log lines' : 'Show log line';
+            var shown = {}, lines = [];
+            g.members.forEach(function(m) { var k = m.dedup_key || m.log_line; if (!shown[k]) { shown[k] = 1; lines.push(m.log_line); } });
+            logBtn.addEventListener('click', (function(lines, row) {
                 return function() {
                     var next = row.nextSibling;
                     if (next && next.className === 'lk-logrow') { next.parentNode.removeChild(next); return; }
                     var r = document.createElement('tr');
                     r.className = 'lk-logrow';
-                    var c = makeEl('td', null, line);
+                    var c = makeEl('td');
+                    if (lines.length === 1) c.textContent = lines[0];
+                    else lines.slice(0, 20).forEach(function(l) { c.appendChild(makeEl('div', null, l)); });
+                    if (lines.length > 20) c.appendChild(makeEl('div', null, '+' + (lines.length - 20) + ' more'));
                     c.setAttribute('colspan', '5');
                     r.appendChild(c);
                     row.parentNode.insertBefore(r, row.nextSibling);
                 };
-            })(f.log_line, tr));
+            })(lines, tr));
             tdAct.appendChild(logBtn);
             tdAct.appendChild(document.createTextNode(' '));
             var isMuted = muted.indexOf(f.rule_id) >= 0;
@@ -178,11 +229,12 @@
         updateCounts();
     }
 
+    // rows, as the list shows them, that have an entry not acknowledged yet
     function updateCounts() {
         var counts = { critical: 0, warning: 0, info: 0 };
         var unack = 0;
-        currentFindings.forEach(function(f) {
-            if (!f.acknowledged) { counts[f.severity] = (counts[f.severity] || 0) + 1; unack++; }
+        groupFindings(currentFindings.filter(function(f) { return !f.acknowledged; })).forEach(function(g) {
+            counts[g.f.severity] = (counts[g.f.severity] || 0) + 1; unack++;
         });
         el('count-critical').textContent = counts.critical;
         el('count-warning').textContent = counts.warning;
@@ -208,9 +260,9 @@
         }).catch(function() {});
     }
 
-    function acknowledgeOne(id) {
-        postAction('acknowledge', { id: id }).then(function() {
-            currentFindings.forEach(function(f) { if (f.id === id) f.acknowledged = true; });
+    function acknowledgeOne(ids) {
+        postAction('acknowledge', { id: ids.join(',') }).then(function() {
+            currentFindings.forEach(function(f) { if (ids.indexOf(f.id) >= 0) f.acknowledged = true; });
             renderFindings();
         });
     }

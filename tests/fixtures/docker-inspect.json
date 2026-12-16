@@ -1,0 +1,11 @@
+[
+  {"Id": "7a505c7e4e4807f94efc3f0f8286c51b2fabff69875a89a3c3e14804fb51034d", "Name": "/frigate",
+   "Config": {"Image": "ghcr.io/blakeblackshear/frigate:0.18.3", "Labels": {"com.docker.compose.project": "frigate", "com.docker.compose.service": "frigate"}},
+   "HostConfig": {"Memory": 0, "MemorySwap": 0}},
+  {"Id": "0b1c2d3e4f5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0", "Name": "/example-app",
+   "Config": {"Image": "example/app:1.2", "Labels": {"net.unraid.docker.managed": "dockerman"}},
+   "HostConfig": {"Memory": 6442450944, "MemorySwap": -1}},
+  {"Id": "c0ffee11c0ffee22c0ffee33c0ffee44c0ffee55c0ffee66c0ffee77c0ffee88", "Name": "/plex",
+   "Config": {"Image": "plexinc/pms-docker:latest", "Labels": {"net.unraid.docker.managed": "dockerman"}},
+   "HostConfig": {"Memory": 0, "MemorySwap": 0}}
+]

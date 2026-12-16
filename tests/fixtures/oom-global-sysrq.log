@@ -1,0 +1,7 @@
+Dec 13 17:05:17 srv kernel: sysrq: Changing Loglevel
+Dec 13 17:05:17 srv kernel: sysrq: Loglevel set to 9
+Dec 13 17:05:17 srv kernel: sysrq: Show Memory
+Dec 13 17:05:17 srv kernel: sysrq: Manual OOM execution
+Dec 13 17:05:17 srv kernel: kworker/7:1 invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=-1, oom_score_adj=0
+Dec 13 17:05:17 srv kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/docker/7a505c7e4e4807f94efc3f0f8286c51b2fabff69875a89a3c3e14804fb51034d,task=frigate.capture,pid=3970475,uid=0
+Dec 13 17:05:17 srv kernel: Out of memory: Killed process 3970475 (frigate.capture) total-vm:33531652kB, anon-rss:23355940kB, file-rss:192kB, shmem-rss:60328kB, UID:0 pgtables:46264kB oom_score_adj:0

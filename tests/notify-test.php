@@ -257,4 +257,238 @@ t('hostile: the body sent is the body built', $calls()[0][11] === $msgs[0]['mess
 lk_notify(['subject' => 's', 'description' => 'd', 'importance' => 'alert', 'link' => '/Settings/Lookout', 'message' => 'Log:\n  a' . "\nlink=x" . '\\\n<b>' . "\x1b"]);
 $c1 = $calls()[0][11] ?? '';
 t('hostile: lk_notify cleans a body from elsewhere (real line break, stray backslash, markup, escape)', $c1 === 'Log:\n  a link=x' . "\u{2216}" . '\n' . "\u{2039}b\u{203A}", json_encode($c1, JSON_UNESCAPED_UNICODE));
+
+// ---- M2: a drive goes away (example data: sdj on ata31, then a drive on ata99 that the server does not know) ----
+$drop = [
+  "Dec 10 18:20:01 srv kernel: ata31.00: model number mismatch 'ST4000VN006' != 'ASMT109x- Config'",
+  'Dec 10 18:20:01 srv kernel: ata31.00: revalidation failed (errno=-19)',
+  'Dec 10 18:20:01 srv kernel: ata31.00: disable device',
+  'Dec 10 18:20:02 srv kernel: ata31.00: detaching (SCSI 30:0:0:0)',
+  'Dec 10 18:20:30 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168',
+];
+$hd = hits_of($compiled, $drop); $gd = lk_notify_groups($hd, new_rules($hd));
+$md = lk_notify_message(reset($gd)['hits'], reset($gd)['drive']);
+t('M2: a known drive that goes away is one mail, named as the Drives tab names it', count($gd) === 1 && str_contains($md['subject'], 'went away') && str_contains($md['subject'], 'serial …4D27'), json_encode([count($gd), $md['subject']], JSON_UNESCAPED_UNICODE));
+t('M2: the mail reads right for a planned removal, as a warning', str_starts_with($md['description'], 'Dec 10 18:20:01 to Dec 10 18:20:30 (5 lines). If you removed the drive, there is nothing to do.') && $md['importance'] === 'warning', $md['description'] . ' ' . $md['importance']);
+t('M2: the whole serial is in no part of the mail, and a quoted offline line shows only its tail', !str_contains(json_encode($md, JSON_UNESCAPED_UNICODE), $full) && str_contains(lk_mask_serials($drop[4], reset($gd)['drive']['drive']), 'offline: ST4000VN006_…4D27 (sdj)'), $md['message']);
+$ho = hits_of($compiled, [$drop[4]]); $go = lk_notify_groups($ho, new_rules($ho)); $mo = lk_notify_message(reset($go)['hits'], reset($go)['drive']);
+t('M2: Unraid\'s offline line quoted in a mail shows the serial\'s tail only', !str_contains(json_encode($mo, JSON_UNESCAPED_UNICODE), $full) && str_contains($mo['message'], 'offline: ST4000VN006_…4D27 (sdj)'), $mo['message']);
+$gone = [
+  "Dec 10 18:21:01 srv kernel: ata99.00: model number mismatch 'WDC WD40EFRX-68N32N0' != 'ASMT109x- Config'",
+  'Dec 10 18:21:01 srv kernel: ata99.00: revalidation failed (errno=-19)',
+  'Dec 10 18:21:01 srv kernel: ata99.00: disable device',
+  'Dec 10 18:21:02 srv kernel: ata99.00: detaching (SCSI 98:0:0:0)',
+];
+$hg = hits_of($compiled, $gone); $gg = lk_notify_groups($hg, new_rules($hg));
+$mg = lk_notify_message(reset($gg)['hits'], reset($gg)['drive']);
+t('M2: a drive the server does not know is one mail for its port, not one per rule', count($gg) === 1, (string)count($gg));
+t('M2: that mail names the port and the model from the mismatch line', $mg['subject'] === 'Lookout: drive went away (the kernel detached it) on ata99 (WDC WD40EFRX-68N32N0)' && str_contains($mg['message'], 'Port:   ata99 (WDC WD40EFRX-68N32N0)'), $mg['subject']);
+t('M2: serials in a "serial number mismatch" line and in an offline line of an unknown drive are cut to 4 characters', lk_mask_serials("kernel: ata99.00: serial number mismatch 'WD-WCC7K1234567' != 'ABCDEFGH0001'", null) === "kernel: ata99.00: serial number mismatch '…4567' != '…0001'"
+  && lk_mask_serials('emhttpd: offline: WDC_WD40EFRX-68N32N0_WD-WCC7K1234567 (sdq) 512 7814037168', null) === 'emhttpd: offline: WDC_WD40EFRX-68N32N0_…4567 (sdq) 512 7814037168');
+
+// ---- 2026.12.11d: a drive that goes away notifies once per drive and drop, also at the default level ----
+$flashDir = "$root/boot/config/plugins/unraid-lookout";
+$bootFile = "$root/proc/sys/kernel/random/boot_id";
+@mkdir(dirname($bootFile), 0755, true); file_put_contents($bootFile, "boot-1\n");
+$fresh = function () use ($root, $flashDir, $argvlog) {
+  foreach (["$flashDir/drops.json", "$root/var/run/unraid-lookout/notified.json", "$root/var/local/emhttp/plugins/unraid-lookout/findings.json", $argvlog] as $x) @unlink($x);
+};
+$subj = fn($c) => $c[array_search('-s', $c) + 1];
+$body = fn($c) => $c[array_search('-m', $c) + 1];
+/* a restart: a new PHP process, so nothing this one holds in memory counts; it flushes the given lines like the daemon */
+$child = function (array $lines, bool $notify = true, string $pre = '') use ($here, $root) {
+  $code = 'require ' . var_export("$here/src/usr/local/emhttp/plugins/unraid-lookout/include/lookout.php", true) . ';' . $pre
+    . '[$c] = lk_compile(lk_load_rules()); $h = []; foreach (' . var_export($lines, true) . ' as $i => $l) foreach (lk_match($c, $l, "syslog") as $r) $h[$r["id"] . ":" . lk_signature($l)] = [$r, $l, "syslog", 1000 + $i, 1, $l, 1000 + $i];'
+    . 'lk_flush(array_values($h), lk_config(), ' . ($notify ? 'true' : 'false') . ');';
+  exec('php -r ' . escapeshellarg($code) . ' 2>&1', $out, $rc);
+  return [$rc, implode("\n", $out)];
+};
+$cfg = lk_clean_config([]);
+t('D: the default level is Critical findings, and the drop rules are warnings', $cfg['notify'] === 'critical' && !array_filter($hd, fn($h) => $h[0]['severity'] !== 'warning'));
+
+$fresh();
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+$c = $calls();
+t('D1: default level, one drive goes away: exactly one notification', count($c) === 1, json_encode(array_map($subj, $c), JSON_UNESCAPED_UNICODE));
+t('D1: it names the drive by the serial tail, as a warning, the whole serial nowhere', $c && str_contains($subj($c[0]), 'went away') && str_contains($subj($c[0]), '…4D27') && !str_contains(json_encode($c, JSON_UNESCAPED_UNICODE), $full) && in_array('warning', $c[0], true), json_encode($c[0] ?? [], JSON_UNESCAPED_UNICODE));
+t('D1: the flash drive remembers the drop without the whole serial', is_file("$flashDir/drops.json") && !str_contains((string)file_get_contents("$flashDir/drops.json"), $full) && !str_contains((string)file_get_contents("$flashDir/drops.json"), substr($full, 0, 8)));
+echo "  subject: " . ($c ? $subj($c[0]) : '') . "\n";
+
+@unlink($argvlog);
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+t('D2: a rescan over the same lines: no second notification', count($calls()) === 0, json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+lk_flush(hits_of($compiled, ['Dec 10 18:20:40 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168'], time()), $cfg);
+t('D2: a later line of the same drop (Unraid\'s offline line): none', count($calls()) === 0);
+[$rc, $o] = $child($drop);
+t('D2: a daemon restart that reads the same lines again: none', $rc === 0 && count($calls()) === 0, "rc=$rc $o " . count($calls()));
+foreach (["$root/var/run/unraid-lookout/notified.json", "$root/var/run/unraid-lookout/previous-read", "$root/var/local/emhttp/plugins/unraid-lookout/findings.json"] as $x) @unlink($x);
+@mkdir("$root/boot/logs", 0755, true); file_put_contents("$root/boot/logs/syslog-previous", implode("\n", $drop) . "\n");
+[$rc, $o] = $child($drop, false, 'lk_read_previous(lk_compile(lk_load_rules())[0], lk_config());');
+t('D2: a reboot (memory gone) that reads the same lines in the previous log and at the first start: none', $rc === 0 && count($calls()) === 0, "rc=$rc $o");
+[$rc, $o] = $child(['Dec 10 18:20:50 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168']);
+t('D2: and a line of that drop after the first start: none', $rc === 0 && count($calls()) === 0, "rc=$rc $o");
+
+/* a drop already in the log at the first start of a boot is listed, not notified, and its later lines do not notify */
+$fresh();
+[$rc, $o] = $child($drop, false);
+t('D2b: a drop already in the log at the first start: listed, not notified', $rc === 0 && count($calls()) === 0 && is_file("$root/var/local/emhttp/plugins/unraid-lookout/findings.json"), "rc=$rc $o");
+[$rc, $o] = $child(['Dec 10 18:21:00 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168']);
+t('D2b: a later line of that drop: none', $rc === 0 && count($calls()) === 0, "rc=$rc $o " . json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+
+/* at "Warning and critical findings", 2026.12.11c sent the same drop again once the cooldown had passed */
+$fresh();
+$cw = lk_clean_config(['notify' => 'warning']);
+lk_flush(hits_of($compiled, $drop, time()), $cw);
+t('D2w: control: at Warning and critical findings the drop notifies once', count($calls()) === 1);
+@unlink($argvlog);
+$nf = "$root/var/run/unraid-lookout/notified.json";
+file_put_contents($nf, json_encode(array_map(fn($v) => $v - 2 * $cw['notify_cooldown'], lk_read_json($nf) ?? [])));
+@unlink("$root/var/local/emhttp/plugins/unraid-lookout/findings.json");
+lk_flush(hits_of($compiled, array_map(fn($l) => str_replace('Dec 10 18:20', 'Dec 11 06:20', $l), $drop), time()), $cw);
+t('D2w: the same drop still logging after the cooldown, the drive not back: none', count($calls()) === 0, json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+
+/* four drives in one minute: Unraid's offline lines of the example host's sde to sdh */
+$fresh();
+$four = [];
+foreach (['sde', 'sdf', 'sdg', 'sdh'] as $i => $dv) {
+  $dd = lk_drive_scan("dev $dv")[0]['drive'];
+  $four[] = "Dec 10 18:40:0$i srv emhttpd: offline: " . str_replace(' ', '_', $dd['model']) . '_' . $dd['serial'] . " ($dv) 512 7814037168";
+}
+lk_flush(hits_of($compiled, $four, time()), $cfg);
+$c = $calls();
+t('D3: four drives go away in one minute: four notifications, one per drive', count($c) === 4 && count(array_filter(['sde', 'sdf', 'sdg', 'sdh'], fn($dv) => count(array_filter($c, fn($x) => str_contains($subj($x), "$dv,"))) === 1)) === 4, json_encode(array_map($subj, $c), JSON_UNESCAPED_UNICODE));
+$unk = [];
+foreach (['sdq', 'sdr', 'sds', 'sdt'] as $i => $dv) $unk[] = "Dec 10 18:41:0$i srv emhttpd: offline: WDC_WD40EFRX-68N32N0_WD-WCC7K000000$i ($dv) 512 7814037168";
+@unlink($argvlog);
+lk_flush(hits_of($compiled, $unk, time()), $cfg);
+$c = $calls();
+t('D3: four drives the server no longer knows: four notifications, each by model and serial tail', count($c) === 4 && count(array_unique(array_map($subj, $c))) === 4 && !array_filter($c, fn($x) => !str_contains($subj($x), 'WDC WD40EFRX-68N32N0 (serial …000')) && !str_contains(json_encode($c), 'WCC7K000000'), json_encode(array_map($subj, $c), JSON_UNESCAPED_UNICODE));
+
+$fresh();
+lk_flush(hits_of($compiled, ['Dec 10 18:50:00 srv kernel: ata32: hard resetting link'], time()), $cfg);
+t('D4: control: that line is a warning of another rule on a drive', ($w = lk_match($compiled, 'Dec 10 18:50:00 srv kernel: ata32: hard resetting link', 'syslog')) && $w[0]['id'] === 'ata-link-slow' && $w[0]['severity'] === 'warning');
+t('D4: a warning of another rule at the default level: none', count($calls()) === 0);
+$sdk = ["Dec 10 18:51:00 srv kernel: ata32.00: model number mismatch 'WDC' != 'ASMT109x- Config'", 'Dec 10 18:51:00 srv kernel: ata32: hard resetting link', 'Dec 10 18:51:01 srv kernel: ata32.00: detaching (SCSI 31:0:0:0)'];
+lk_flush(hits_of($compiled, $sdk, time()), $cfg);
+$c = $calls();
+t('D4: a drop with another rule\'s warning on that drive: one notification, of the drop only', count($c) === 1 && str_contains($subj($c[0]), 'sdk') && !str_contains($body($c[0]), 'hard resetting'), json_encode($c, JSON_UNESCAPED_UNICODE));
+t('D4: the "SCSI h:c:t:l" in a drop line (here naming sdj) does not tie that other drive to the port', !isset(lk_drops()[lk_drop_key($full)]), json_encode(lk_drops(), JSON_UNESCAPED_UNICODE));
+
+@unlink($argvlog);
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+t('D5: control: the drop of sdj notifies once', count($calls()) === 1);
+@unlink($argvlog);
+$drops = array_map(fn($l) => str_replace('Dec 10 18:20', 'Dec 10 19:00', $l), $drop);
+$sys = "$fx/sys/block";
+rename("$sys/sdj", "$root/sdj.away"); DriveMap::shared()->refresh(); lk_drops_back();
+$dj = lk_drops()[lk_drop_key($full)] ?? [];
+t('D5: the dropped drive missing from the server is marked gone, not back', !empty($dj['gone']) && empty($dj['back']), json_encode($dj, JSON_UNESCAPED_UNICODE));
+t('M14b: Unraid\'s offline line of a drive the server no longer knows is named as Lookout knew it', ($ld = lk_drives($drop[4])) && $ld[0]['label'] === $dj['label'] && str_contains($ld[0]['label'], 'ST4000VN006') && str_contains($ld[0]['label'], '…4D27') && !str_contains($ld[0]['label'], $full), json_encode($ld, JSON_UNESCAPED_UNICODE));
+lk_flush(hits_of($compiled, $drops, time()), $cfg);
+t('D5: more lines while it is still gone, the server no longer knowing it on its port: none', count($calls()) === 0, json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+lk_flush(hits_of($compiled, ['Dec 10 19:01:00 srv kernel: ata90.00: detaching (SCSI 89:0:0:0)'], time()), $cfg);
+t('D5: a drop on another port the server does not know: its own notification', count($calls()) === 1 && str_contains($subj($calls()[0]), 'on ata90'), json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+@unlink($argvlog);
+rename("$root/sdj.away", "$sys/sdj"); DriveMap::shared()->refresh(); lk_drops_back();
+t('D5: back on the server: marked back', !empty(lk_drops()[lk_drop_key($full)]['back']));
+lk_flush(hits_of($compiled, array_map(fn($l) => str_replace('Dec 10 18:20', 'Dec 10 19:10', $l), $drop), time()), $cfg);
+t('D5: it goes away again: one new notification', count($calls()) === 1, json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+@unlink($argvlog);
+file_put_contents($bootFile, "boot-2\n"); DriveMap::shared()->refresh(); lk_drops_back();
+t('D5: after a reboot with the drive on the server: back', !empty(lk_drops()[lk_drop_key($full)]['back']));
+file_put_contents($bootFile, "boot-1\n");
+
+$fresh();
+lk_flush(hits_of($compiled, $drop, time()), lk_clean_config(['muted' => ['ata-model-mismatch', 'ata-revalidation-failed', 'ata-device-disabled', 'ata-device-detached', 'emhttpd-device-offline']]));
+t('D6: the drop rules muted: none', count($calls()) === 0);
+$fresh();
+lk_flush(hits_of($compiled, $drop, time()), lk_clean_config(['notify' => 'off']));
+t('D6: notifications Off: none', count($calls()) === 0);
+$fresh();
+lk_flush(hits_of($compiled, $drop, time()), lk_clean_config(['notify' => 'warning']));
+t('D6: at Warning and critical findings: also exactly one', count($calls()) === 1, (string)count($calls()));
+$fresh();
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+@unlink($argvlog);
+lk_flush(hits_of($compiled, ['Dec 10 19:20:00 srv kernel: ata31.00: error: { UNC }', 'Dec 10 19:20:01 srv kernel: ata31.00: detaching (SCSI 30:0:0:0)'], time()), $cfg);
+$c = $calls();
+t('D4b: a critical error on a drive whose drop was notified: its own mail, without the drop\'s line', count($c) === 1 && str_contains($body($c[0]), '{ UNC }') && !str_contains($body($c[0]), 'detaching'), json_encode($c, JSON_UNESCAPED_UNICODE));
+/* the notification cannot be sent: the drop is not remembered as notified, its next line tries again */
+$fresh();
+$failing = "$root/notify-fails"; file_put_contents($failing, "#!/bin/bash\nexit 1\n"); chmod($failing, 0755);
+putenv("LK_NOTIFY=$failing");
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+putenv("LK_NOTIFY=$stub");
+t('D8: a send that failed is not remembered as done', !isset(lk_drops()[lk_drop_key($full)]['at']), json_encode(lk_drops(), JSON_UNESCAPED_UNICODE));
+lk_flush(hits_of($compiled, ['Dec 10 18:20:45 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168'], time()), $cfg);
+t('D8: the next line of that drop sends it', count($calls()) === 1, json_encode(array_map($subj, $calls()), JSON_UNESCAPED_UNICODE));
+/* the flash drive cannot be written: still one notification per drop while the daemon runs, and the log says why */
+$fresh(); @mkdir("$root/var/log", 0755, true); @unlink("$root/var/log/lookout.log");
+chmod($flashDir, 0555);
+lk_flush(hits_of($compiled, $drop, time()), $cfg);
+lk_flush(hits_of($compiled, ['Dec 10 18:20:46 srv emhttpd: offline: ST4000VN006_EXJB02C84D27 (sdj) 512 7814037168'], time()), $cfg);
+chmod($flashDir, 0755);
+t('D9: drops.json not writable: one notification, not one per line', count($calls()) === 1 && !is_file("$flashDir/drops.json"), (string)count($calls()));
+t('D9: and the log says so', str_contains((string)@file_get_contents("$root/var/log/lookout.log"), 'cannot write drops.json'));
+$r = lk_check_rule(['id' => 'x', 'pattern' => 'a', 'always_notify' => 'yes'], 0);
+t('D7: always_notify must be true or false', ($r['_invalid'] ?? '') === 'always_notify must be true or false' && !isset(lk_check_rule(['id' => 'x', 'pattern' => 'a', 'always_notify' => true], 0)['_invalid']));
+$shipped = array_column(array_filter(lk_load_rules(), fn($x) => ($x['always_notify'] ?? false) === true), 'id');
+sort($shipped);
+t('D7: the shipped always_notify rules are the five drive-drop rules', $shipped === ['ata-device-detached', 'ata-device-disabled', 'ata-model-mismatch', 'ata-revalidation-failed', 'emhttpd-device-offline'], json_encode($shipped));
+
+// ---- 2026.12.16b: a rule with "rate" (webgui-stalled): a pile of lines is one finding, one line is none ----
+/* example data in the format of a server whose web GUI stalled: php-fpm's workers killed by SIGKILL every half minute,
+ * containerd's calls timing out in Docker's own log. A real 12-13 log of a forum server gave 687 such php-fpm lines in
+ * 3 hours and no finding (REGISTER F93). */
+$rate_now = (int)strtotime('2026-12-11 12:00:00');
+$fpm = fn(int $t) => date('M j H:i:s', $t) . ' srv php-fpm[4321]: [WARNING] [pool www] child ' . (50000 + $t % 1000) . ' exited on signal 9 (SIGKILL) after 12.5 seconds from start';
+$ctd = fn(int $t) => 'time="' . gmdate('Y-m-d\TH:i:s', $t) . '.123456789Z" level=error msg="post event" error="context deadline exceeded"';
+/* the daemon's loop: lk_line_hits (old code: lk_match, which knows no rate), pending by rule and signature, read when logged */
+function rate_hits(array $compiled, array $lines): array {
+  $p = [];
+  foreach ($lines as [$l, $src, $t]) foreach ((function_exists('lk_line_hits') ? lk_line_hits($compiled, $l, $src, $t) : lk_match($compiled, $l, $src)) as $r) {
+    $k = $r['id'] . ':' . lk_signature($l);
+    if (isset($p[$k])) { $p[$k][4]++; $p[$k][5] = $l; $p[$k][6] = $t; } else $p[$k] = [$r, $l, $src, $t, 1, $l, $t];
+  }
+  return array_values($p);
+}
+$rr = array_values(array_filter(lk_load_rules(), fn($x) => $x['id'] === 'webgui-stalled'))[0] ?? [];
+t('R0: the shipped rule webgui-stalled: critical, syslog and docker, 10 lines in 600 s', ($rr['rate'] ?? null) === ['count' => 10, 'seconds' => 600, 'gap' => 1800] && ($rr['severity'] ?? '') === 'critical' && ($rr['log_sources'] ?? []) === ['syslog', 'docker'], json_encode($rr['rate'] ?? null));
+if (function_exists('lk_rate')) lk_rate(['id' => 'x'], 0, true);
+$t0 = $rate_now - 3 * 3600;
+$nine = array_map(fn($i) => [$fpm($t0 + 30 * $i), 'syslog', $t0 + 30 * $i], range(0, 8));
+t('R1: control: one php-fpm SIGKILL line matches the pattern', count(lk_match($compiled, $nine[0][0], 'syslog')) === 1);
+t('R1: nine lines in 4 minutes: no hit', rate_hits($compiled, $nine) === []);
+$burst = array_map(fn($i) => [$fpm($t0 + 270 + 30 * $i), 'syslog', $t0 + 270 + 30 * $i], range(0, 40));   // 20 more minutes
+$burst = array_merge($burst, array_map(fn($i) => [$ctd($t0 + 600 + 20 * $i), 'docker', $t0 + 600 + 20 * $i], range(0, 5)));
+$h = rate_hits($compiled, $burst);
+$first = array_values(array_filter($h, fn($x) => isset($x[0]['_since'])))[0] ?? null;
+t('R2: the tenth line within 10 minutes is a hit that starts at the first line, holding the nine before it', $first !== null && $first[0]['_since'] === $t0 && $first[0]['_held'] === 9, json_encode($first[0] ?? null));
+[$d] = lk_merge_hits(['findings' => []], $h, 300, 500);
+$fs = array_values(array_filter($d['findings'], fn($f) => $f['rule_id'] === 'webgui-stalled'));
+t('R2: the burst from both logs is one finding, from its first line to its last, every line counted', count($fs) === 1 && $fs[0]['timestamp'] === gmdate('c', $t0) && $fs[0]['last_seen'] === gmdate('c', $t0 + 1470) && $fs[0]['repeat_count'] === 9 + 41 + 6,
+  json_encode(array_map(fn($f) => [$f['timestamp'], $f['last_seen'], $f['repeat_count'], $f['log_source']], $fs)));
+$later = rate_hits($compiled, [[$fpm($t0 + 2400), 'syslog', $t0 + 2400]]);
+[$d] = lk_merge_hits($d, $later, 300, 500);
+$fs = array_values(array_filter($d['findings'], fn($f) => $f['rule_id'] === 'webgui-stalled'));
+t('R3: a line 15 minutes after the last one is still the burst: the same finding, later end', count($later) === 1 && count($fs) === 1 && $fs[0]['last_seen'] === gmdate('c', $t0 + 2400), count($later) . ' ' . json_encode(array_column($fs, 'last_seen')));
+t('R4: a line an hour after the burst ended starts nothing on its own', rate_hits($compiled, [[$fpm($t0 + 6000), 'syslog', $t0 + 6000]]) === []);
+// a burst read late (a backlog at the first start of a boot, a previous boot's log): the finding ends at its last line,
+// not when it was read, and a burst after it is judged against that end
+$late = array_map(fn($x) => [$x[0], $x[1], $x[2], $t0 + 9000, $x[4], $x[5], $t0 + 9000] + array_slice($x, 7, null, true), $h);
+[$dl] = lk_merge_hits(['findings' => []], $late, 300, 500);
+$fl = array_values(array_filter($dl['findings'], fn($f) => $f['rule_id'] === 'webgui-stalled'));
+t('R8: a burst read 2.5 hours late: its finding still ends at its last line', count($fl) === 1 && $fl[0]['last_seen'] === gmdate('c', $t0 + 1470), json_encode(array_column($fl, 'last_seen')));
+if (function_exists('lk_rate')) lk_rate(['id' => 'x'], 0, true);
+$sparse = array_map(fn($i) => [$fpm($t0 + 120 * $i), 'syslog', $t0 + 120 * $i], range(0, 59));
+t('R5: one line every 2 minutes for 2 hours (5 in 10 minutes): no hit', rate_hits($compiled, $sparse) === []);
+if (function_exists('lk_rate')) lk_rate(['id' => 'x'], 0, true);
+$g = lk_notify_groups($h, new_rules($h)); $g = reset($g);
+$m = $g ? lk_notify_message($g['hits'], $g['drive']) : ['description' => '(no hits, so no notification)', 'message' => ''];
+t('R6: the mail gives the span and the line count, and points at memory', str_contains($m['description'], date('M j H:i:s', $t0) . ' to ') && str_contains($m['description'], '(56 lines)') && str_contains($m['message'], '/proc/pressure/memory'), $m['description']);
+foreach ([[['count' => 1, 'seconds' => 600], false], [['count' => 10, 'seconds' => 600, 'gap' => 60], false], [['count' => 10, 'seconds' => 5], false], [['count' => '10', 'seconds' => 600], false],
+          [['count' => 10, 'seconds' => 600, 'every' => 1], false], ['often', false], [['count' => 10, 'seconds' => 600], true], [['count' => 10, 'seconds' => 600, 'gap' => 1800], true]] as [$q, $ok]) {
+  $r = lk_check_rule(['id' => 'x', 'pattern' => 'a', 'rate' => $q], 0);
+  t('R7: rate ' . json_encode($q) . ($ok ? ' is accepted' : ' is refused, with the reason'), $ok ? !isset($r['_invalid']) : str_starts_with((string)($r['_invalid'] ?? ''), 'rate must be'), json_encode($r['_invalid'] ?? null));
+}
 exit($fail);

@@ -99,6 +99,11 @@ pcie-aer-uncorrectable	syslog	Nov  4 10:41:00 srv kernel: pcieport 0000:00:1c.4:
 pcie-aer-uncorrectable	syslog	Nov  4 10:41:00 srv kernel: pcieport 0000:00:1c.4: PCIe Bus Error: severity=Uncorrectable (Fatal), type=Data Link Layer, (Receiver ID)
 docker-oom-killed	syslog	Nov  4 10:41:00 srv kernel: Memory cgroup out of memory: Killed process 123 (demo) total-vm:1000kB, anon-rss:900kB
 docker-oom-killed	syslog	Nov  4 10:41:00 srv kernel: kworker/u8:2 invoked oom-killer: gfp_mask=0xc00(GFP_NOIO), order=0, oom_score_adj=0
+# a forced kill (SysRq f) of a container without a limit, tests/fixtures/oom-global-sysrq.log; the sysrq line before it is no kill line
+docker-oom-killed	syslog	Dec 13 17:05:17 srv kernel: kworker/7:1 invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=-1, oom_score_adj=0
+docker-oom-killed	syslog	Dec 13 17:05:17 srv kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/docker/7a505c7e4e4807f94efc3f0f8286c51b2fabff69875a89a3c3e14804fb51034d,task=frigate.capture,pid=3970475,uid=0
+docker-oom-killed	syslog	Dec 13 17:05:17 srv kernel: Out of memory: Killed process 3970475 (frigate.capture) total-vm:33531652kB, anon-rss:23355940kB, file-rss:192kB, shmem-rss:60328kB, UID:0 pgtables:46264kB oom_score_adj:0
+-docker-oom-killed	syslog	Dec 13 17:05:17 srv kernel: sysrq: Manual OOM execution
 nginx-error	syslog	Nov  4 10:41:00 srv nginx: 2026/11/04 10:41:00 [alert] 12#12: worker process 34 exited on signal 6
 nginx-auth-request-504	syslog	Nov  4 10:41:00 srv nginx: 2026/11/04 10:41:00 [error] 12#12: *9 auth request unexpected status: 504 while sending to client
 nginx-upstream-timeout	syslog	Nov  4 10:41:00 srv nginx: 2026/11/04 10:41:00 [error] 12#12: *9 upstream timed out (110) while reading from upstream: "http://unix:/var/run/emhttpd.socket:/update.htm"
@@ -206,3 +211,23 @@ file-integrity-hash-mismatch	syslog	Nov  5 10:01:02 srv bunker: BLAKE3 hash key 
 smb-no-path-service	syslog	Nov  5 10:01:02 srv smbd[12]: WARNING: No path in service demo - making it unavailable!
 rpc-statd-nfs-failure	syslog	Nov  5 10:01:02 srv rpc.statd[9]: Failed to read /var/lib/nfs/state: No such file
 ntp-clock-unsynchronized	syslog	Nov  5 10:01:02 srv ntpd[9]: kernel reports TIME_ERROR: 0x41: Clock Unsynchronized
+# a drive that goes away (pulled out, or dropped by its enclosure; example data): the lines Lookout 2026.12.11b did not know
+ata-model-mismatch	syslog	Nov 23 23:29:10 srv kernel: ata12.00: model number mismatch 'ST3000DM001-1CH166' != 'ASMT109x- Config'
+ata-revalidation-failed	syslog	Nov 23 23:29:10 srv kernel: ata12.00: revalidation failed (errno=-19)
+ata-device-disabled	syslog	Nov 23 23:29:10 srv kernel: ata12.00: disable device
+ata-device-detached	syslog	Nov 23 23:29:22 srv kernel: ata12.00: detaching (SCSI 11:0:0:0)
+ata-link-slow	syslog	Nov 23 23:29:16 srv kernel: ata11: limiting SATA link speed to 3.0 Gbps
+emhttpd-device-offline	syslog	Dec 10 18:17:30 srv emhttpd: offline: WDC_WD30EFRX-68EUZN0_WD-WCC4N0EXAMPL (sdm) 512 5860533168
+# the same words on a healthy server: a port with nothing on it (SStatus 4: the PHY is off), emhttpd's scan of a
+# drive that answers, another program "detaching" a worker, the boot-time quirk of a port multiplier's config device
+!	syslog	Nov 21 23:40:45 srv kernel: ata8: SATA link down (SStatus 4 SControl 300)
+!	syslog	Nov 21 23:40:45 srv kernel: ata5: SATA link down (SStatus 0 SControl 300)
+!	syslog	Dec 10 18:17:30 srv emhttpd: online: ST4000DM004-2U9104_EXAMPLE1 (sdc) 512 7814037168 => data partition: sdc1 type: gpt start: 64 size: 3907018532 code: 0xee (3)
+!	syslog	Nov 21 23:42:36 srv compose.manager: [DEBUG] [autostart] Autostart event received; detaching background worker to avoid blocking array startup
+!	syslog	Nov 21 23:40:45 srv kernel: ata33.00: Model 'ASMT109x- Config', rev '2143 5', applying quirks: disable
+!	syslog	Nov 21 23:40:45 srv kernel: ata33.00: unsupported device, disabling
+webgui-stalled	syslog	Dec 10 10:00:01 srv php-fpm[4321]: [WARNING] [pool www] child 56789 exited on signal 9 (SIGKILL) after 13.125000 seconds from start
+webgui-stalled	docker	time="2026-12-10T10:00:02.000000000+02:00" level=error msg="post event" error="context deadline exceeded"
+webgui-stalled	docker	time="2026-12-10T10:00:03.000000000+02:00" level=error msg="ttrpc: received message on inactive stream" stream=11
+-webgui-stalled	syslog	Dec 10 10:00:01 srv php-fpm[4321]: [WARNING] [pool www] child 56789 exited on signal 15 (SIGTERM) after 13.125000 seconds from start
+-webgui-stalled	docker	time="2026-12-10T10:00:02.000000000+02:00" level=info msg="post event" error="context deadline exceeded"

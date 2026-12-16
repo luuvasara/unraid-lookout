@@ -1,0 +1,3 @@
+Dec 14 01:12:09 srv kernel: Plex Transcoder invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0
+Dec 14 01:12:09 srv kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/docker/c0ffee11c0ffee22c0ffee33c0ffee44c0ffee55c0ffee66c0ffee77c0ffee88,task=Plex Transcoder,pid=77110,uid=99
+Dec 14 01:12:09 srv kernel: Out of memory: Killed process 77110 (Plex Transcoder) total-vm:21312345kB, anon-rss:812345kB, file-rss:2048kB, shmem-rss:19000000kB, UID:99 pgtables:9000kB oom_score_adj:0

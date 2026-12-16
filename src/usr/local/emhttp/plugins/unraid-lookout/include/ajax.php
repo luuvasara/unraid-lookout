@@ -14,23 +14,26 @@ function lk_exec(array $cmd): array {
   return [proc_close($p) === 0, (string)$out];
 }
 
+/* The answer to a change of the findings file: ok only when the file was written. */
+function lk_findings_answer(array $d): string {
+  return empty($d['write_failed']) ? '{"ok":true}' : '{"ok":false,"error":"Cannot write the findings file"}';
+}
+
 $action = (string)($_POST['action'] ?? '');
 switch ($action) {
   case 'getFindings':
-    echo json_encode(['findings' => lk_read_json(lk_findings_file())['findings'] ?? [], 'status' => lk_status(), 'muted' => lk_config()['muted']], JSON_INVALID_UTF8_SUBSTITUTE);
+    echo json_encode(['findings' => lk_findings_view(lk_read_json(lk_findings_file())['findings'] ?? []), 'status' => lk_status(), 'muted' => lk_config()['muted']], JSON_INVALID_UTF8_SUBSTITUTE);
     break;
   case 'acknowledge':
-    $id = preg_replace('/[^a-f0-9]/', '', (string)($_POST['id'] ?? ''));
-    lk_with_findings(function ($d) use ($id) { foreach ($d['findings'] as &$f) { if ($f['id'] === $id) $f['acknowledged'] = true; } unset($f); return $d; });
-    echo '{"ok":true}';
+    // one id, or the ids of a grouped row separated by commas
+    $ids = array_filter(array_map(fn($i) => preg_replace('/[^a-f0-9]/', '', $i), explode(',', (string)($_POST['id'] ?? ''), 5000)));
+    echo lk_findings_answer(lk_with_findings(function ($d) use ($ids) { foreach ($d['findings'] as &$f) { if (in_array($f['id'], $ids, true)) $f['acknowledged'] = true; } unset($f); return $d; }));
     break;
   case 'acknowledgeAll':
-    lk_with_findings(function ($d) { foreach ($d['findings'] as &$f) { $f['acknowledged'] = true; } unset($f); return $d; });
-    echo '{"ok":true}';
+    echo lk_findings_answer(lk_with_findings(function ($d) { foreach ($d['findings'] as &$f) { $f['acknowledged'] = true; } unset($f); return $d; }));
     break;
   case 'clearFindings':
-    lk_with_findings(function ($d) { $d['findings'] = []; return $d; });
-    echo '{"ok":true}';
+    echo lk_findings_answer(lk_with_findings(function ($d) { $d['findings'] = []; return $d; }));
     break;
   case 'saveConfig':
     $in = json_decode((string)($_POST['config'] ?? ''), true);
@@ -47,7 +50,10 @@ switch ($action) {
     if (preg_match('/^[A-Za-z0-9._:-]{1,80}$/', $id) !== 1) { echo '{"ok":false,"error":"Invalid rule"}'; break; }
     $c = lk_config();
     $c['muted'] = !empty($_POST['off']) ? array_values(array_diff($c['muted'], [$id])) : array_values(array_unique(array_merge($c['muted'], [$id])));
-    lk_write_atomic(lk_flash('config.json'), json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    if (!lk_write_atomic(lk_flash('config.json'), json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES))) {
+      echo '{"ok":false,"error":"Cannot write the settings file"}';
+      break;
+    }
     lk_exec([$bin, 'reload']);
     echo json_encode(['ok' => true, 'muted' => $c['muted']]);
     break;

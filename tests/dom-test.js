@@ -51,6 +51,7 @@ function failedRequests() {
     if (data.action === 'getFindings') return Promise.resolve({ findings: [plain], muted: [], status: { running: true, rules: 1 } });
     if (mode === 'http500') return Promise.reject({ status: 500 });
     if (mode === 'noanswer') return Promise.reject({ status: 0 });
+    if (mode === 'refused') return Promise.resolve({ ok: false, error: 'Cannot write the findings file' });
     if (mode === 'login') return Promise.resolve('<html><body>login</body></html>');
     return Promise.resolve({ ok: true });
   } };
@@ -72,6 +73,11 @@ function failedRequests() {
     }))
     .then(() => step(50, () => {
       t('a login page as the answer is a failure: the list is kept', rows() === 1 && /^Clear findings failed: the answer was not the expected one \(the session may have ended/.test(note()), rows() + ' ' + note());
+      mode = 'refused'; ackBtn().click();
+    }))
+    .then(() => step(50, () => {
+      t('ok:false with HTTP 200 is a failure: the note gives the reason', note() === 'Acknowledge failed: Cannot write the findings file.', note());
+      t('ok:false with HTTP 200: the finding is not marked acknowledged', !!ackBtn() && d.getElementById('count-total').textContent === '1');
       mode = 'ok'; d.getElementById('btn-daemon').click();
     }))
     .then(() => step(50, () => {
@@ -80,6 +86,48 @@ function failedRequests() {
     }))
     .then(() => step(50, () => {
       t('Ack that works still marks the finding', !ackBtn() && d.getElementById('count-total').textContent === '0');
-      process.exit(fail);
+      grouped();
     }));
+}
+
+// T14: 4 missing files of 2 VMs, each logged at 6 libvirt starts more than the dedup window apart, were 24 rows that
+// did not say which VM. One row per VM (example VMs and paths), and one per message of the same rule elsewhere.
+function grouped() {
+  const dom3 = new JSDOM('<!doctype html><body>' + page + '</body>', { runScripts: 'outside-only', url: 'http://tower.local/Settings/Lookout' });
+  const w3 = dom3.window, d = w3.document;
+  const fs3 = []; let n = 0;
+  const OTHER = 'Other <img src=x id=vmpwn>';   // a VM name is chosen by whoever defined the VM: text, never markup
+  const files = [['Example VM', '/mnt/user/domains/Example VM/vdisk1.img'], ['Example VM', '/mnt/user/isos/example.iso'], [OTHER, '/mnt/user/domains/Other/vdisk1.img'], [OTHER, '/mnt/user/domains/Other/vdisk2.img']];
+  for (let day = 5; day <= 10; day++) files.forEach(([vm, p], i) => {
+    const t = '2026-12-' + String(day).padStart(2, '0') + 'T13:22:1' + i + '+00:00';
+    fs3.push({ id: (++n).toString(16).padStart(12, '0'), rule_id: 'vm-disk-missing', severity: 'warning', category: 'vm', name: 'VM disk or ISO file not found',
+      timestamp: t, last_seen: t, log_source: 'libvirt', log_line: "error : virQEMUFileOpenAs:10665 : Failed to open file '" + p + "': No such file or directory",
+      repeat_count: 3, acknowledged: false, dedup_key: 'k' + i, vm });
+  });
+  ['2026-12-02T04:43:34+00:00', '2026-12-08T04:51:10+00:00'].forEach((t, i) => fs3.push({ id: 'f' + i, rule_id: 'nic-tx-timeout', severity: 'warning', category: 'network', name: 'NIC transmit timeout',
+    timestamp: t, last_seen: t, log_source: 'syslog', log_line: 'kernel: r8125 eth0: Device reseting!', repeat_count: 1, acknowledged: false, dedup_key: 'nic' }));
+  const posted = [];
+  w3.$ = { post: (url, data) => { posted.push(data); return Promise.resolve(data.action === 'getFindings' ? { findings: fs3, muted: [], status: { running: true, rules: 1 } } : { ok: true }); } };
+  w3.setInterval = () => 0;
+  w3.eval(fs.readFileSync(path.join(P, 'assets/findings.js'), 'utf8'));
+  setTimeout(() => {
+    const rows = [...d.querySelectorAll('#findings-body tr:not(.lk-logrow)')];
+    t('T14: 26 entries are 3 rows (one per VM, one for the repeated message)', rows.length === 3, rows.length + ' rows');
+    const vmRows = rows.filter(r => r.textContent.includes('VM disk or ISO file not found'));
+    t('T14: each VM row names its VM', vmRows.length === 2 && vmRows.some(r => r.textContent.includes('VM: Example VM')) && vmRows.some(r => r.textContent.includes('VM: ' + OTHER)) && !d.getElementById('vmpwn'), vmRows.map(r => r.textContent).join(' | '));
+    const ex = vmRows.find(r => r.textContent.includes('VM: Example VM'));
+    t('T14: the row says how many entries and lines, and the total count', !!ex && ex.textContent.includes('12 entries with 2 different log lines') && ex.querySelector('.lk-repeat').textContent === 'x36', ex && ex.textContent);
+    t('T14: the cards count rows', d.getElementById('count-warning').textContent === '3' && d.getElementById('count-total').textContent === '3', d.getElementById('count-warning').textContent);
+    if (!ex) process.exit(1);
+    [...ex.querySelectorAll('button')].find(b => b.textContent === 'Log').click();
+    const lr = d.querySelector('.lk-logrow');
+    t('T14: Log shows each different line once', !!lr && lr.querySelectorAll('div').length === 2, lr && lr.innerHTML.slice(0, 200));
+    [...ex.querySelectorAll('button')].find(b => b.textContent === 'Ack').click();
+    setTimeout(() => {
+      const ack = posted.find(p => p.action === 'acknowledge');
+      t('T14: Ack on the row acknowledges all its 12 entries', !!ack && ack.id.split(',').length === 12, ack && ack.id);
+      t('T14: after Ack 2 rows are left', d.querySelectorAll('#findings-body tr:not(.lk-logrow)').length === 2 && d.getElementById('count-total').textContent === '2');
+      process.exit(fail);
+    }, 50);
+  }, 100);
 }

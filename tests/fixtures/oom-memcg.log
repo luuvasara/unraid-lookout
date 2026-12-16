@@ -1,0 +1,5 @@
+Dec 13 21:14:02 srv kernel: python3 invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0
+Dec 13 21:14:02 srv kernel: memory: usage 6291456kB, limit 6291456kB, failcnt 1873
+Dec 13 21:14:02 srv kernel: swap: usage 0kB, limit 9007199254740988kB, failcnt 0
+Dec 13 21:14:02 srv kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=0b1c2d3e4f5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0,mems_allowed=0,oom_memcg=/docker/0b1c2d3e4f5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0,task_memcg=/docker/0b1c2d3e4f5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0,task=python3,pid=48211,uid=99
+Dec 13 21:14:02 srv kernel: Memory cgroup out of memory: Killed process 48211 (python3) total-vm:7012345kB, anon-rss:6150000kB, file-rss:10240kB, shmem-rss:0kB, UID:99 pgtables:12500kB oom_score_adj:0

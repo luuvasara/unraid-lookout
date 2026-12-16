@@ -35,6 +35,20 @@ function lk_daemon(): int {
   $pid = lk_daemon_pid();
   if ($pid) { echo "Already running (pid $pid)\n"; return 0; }
   @mkdir(lk_run(), 0755, true);
+  // Two starts at the same moment both pass the check above: the one that gets the lock runs. The lock is held for
+  // the daemon's lifetime (the kernel drops it when the process ends, so a crash leaves nothing stale). 'e' keeps it
+  // out of the programs the daemon starts: a notification still running after the daemon was killed must not hold it.
+  static $lock;
+  $lock = @fopen(lk_run('daemon.lock'), 'ce');
+  if (!$lock) { echo 'Not started: cannot open ' . lk_run('daemon.lock') . "\n"; return 1; }
+  // A daemon that is ending has removed its pid file but holds the lock a moment longer (a restart starts then):
+  // wait up to 5 s for it. A daemon that runs names itself in the pid file right after it got the lock.
+  for ($i = 0; !flock($lock, LOCK_EX | LOCK_NB); $i++) {
+    $pid = lk_daemon_pid();
+    if ($pid) { echo "Already running (pid $pid)\n"; return 0; }
+    if ($i >= 50) { echo 'Not started: another process holds ' . lk_run('daemon.lock') . "\n"; return 1; }
+    usleep(100000);
+  }
   @unlink(lk_run('stop')); @unlink(lk_run('reload'));
   file_put_contents(lk_pidfile(), (string)getmypid());
   $config = lk_config();
@@ -57,18 +71,32 @@ function lk_daemon(): int {
   $pending = []; $lastSave = time(); $lastState = 0;
   // What was already in the logs is listed, but only what happens from now on sends a notification.
   $backlog = $first;
+  // the stall check (LK_STALL_SECONDS in include/lookout.php): the time between two rounds, less the daemon's own slow
+  // work, on the monotonic clock
+  $beat = hrtime(true); $beatWall = time(); $stallAfter = lk_stall_seconds();
   while (true) {
+    $mono = hrtime(true);
+    $gap = ($mono - $beat) / 1e9 - lk_busy();
+    if ($gap >= $stallAfter) {
+      lk_stalls([$beatWall, time(), (int)round($gap)]);
+      lk_log(sprintf('could not run for %d s (%s to %s): the server was likely unresponsive', (int)round($gap), date('H:i:s', $beatWall), date('H:i:s')));
+    }
+    $beat = $mono; $beatWall = time();
     if (lk_flag('stop')) break;
-    if (lk_flag('reload')) { $load(); lk_log(sprintf('reloaded: %d sources, %d rules', count($tailers), count($compiled))); }
+    if (lk_flag('reload')) { $t0 = hrtime(true); $load(); lk_busy((hrtime(true) - $t0) / 1e9); lk_log(sprintf('reloaded: %d sources, %d rules', count($tailers), count($compiled))); }
     $min = LK_RANK[$config['severity_filter']];
     foreach ($tailers as $name => $t) {
       foreach ($t->lines() as $line) {
-        foreach (lk_match($compiled, $line, $name) as $r) {
+        if ($name === 'syslog') lk_syslog_times($line, time());
+        $oom = null;
+        foreach (lk_line_hits($compiled, $line, $name, time()) as $r) {
           if ((LK_RANK[$r['severity'] ?? 'info'] ?? 0) < $min) continue;
-          $k = "{$r['id']}:$name:" . lk_signature($line);
-          // [rule, first line, source, first read, count, last line, last read]: the notification quotes both ends
+          // a line of an out-of-memory kill joins its kill (lk_oom_feed), once per line, and the kill keeps its hits apart
+          if (($r['context'] ?? '') === 'oom' && $oom === null) $oom = lk_oom_feed($line, time());
+          $k = "{$r['id']}:$name:" . lk_signature($line) . ($oom ? ":$oom" : '');
+          // [rule, first line, source, first read, count, last line, last read, (kill id)]: the notification quotes both ends
           if (isset($pending[$k])) { $pending[$k][4]++; $pending[$k][5] = $line; $pending[$k][6] = time(); }
-          else $pending[$k] = [$r, $line, $name, time(), 1, $line, time()];
+          else $pending[$k] = [$r, $line, $name, time(), 1, $line, time()] + ($oom ? [7 => $oom] : []);
         }
       }
     }
@@ -76,14 +104,25 @@ function lk_daemon(): int {
     $now = time();
     $caughtUp = true;
     if ($backlog) foreach ($tailers as $t) $caughtUp = $caughtUp && $t->caughtUp();
-    if ($pending && ($now - $lastSave >= LK_SAVE_SECONDS || ($backlog && $caughtUp))) {
+    // a kill whose last line is not read yet waits a moment for it, so that its one notification names what was killed
+    // Not while the logs of before the start are read: those hits must be stored without a notification in the round
+    // the reading catches up, and a wait would carry them into a round that notifies.
+    $wait = false;
+    if (!$backlog) foreach ($pending as $p) if (isset($p[7]) && lk_oom_waiting($p[7], $now)) $wait = true;
+    if ($pending && !$wait && ($now - $lastSave >= LK_SAVE_SECONDS || ($backlog && $caughtUp))) {
       $hits = array_values($pending); $pending = [];
+      $t0 = hrtime(true);
       lk_flush($hits, $config, !$backlog);
+      lk_busy((hrtime(true) - $t0) / 1e9);
       $lastSave = $now;
     }
     if ($caughtUp) $backlog = false;
     if ($now - $lastState >= 30) {
-      lk_write_atomic(lk_state('state.json'), json_encode(['rules' => count($compiled), 'rules_bad' => $badRules, 'sources' => array_keys($tailers), 'updated' => gmdate('c')]));
+      $t0 = hrtime(true);
+      lk_drops_back();
+      lk_busy((hrtime(true) - $t0) / 1e9);
+      lk_write_atomic(lk_state('state.json'), json_encode(['rules' => count($compiled), 'rules_bad' => $badRules, 'sources' => array_keys($tailers), 'updated' => gmdate('c'),
+                                                          'stalls' => array_map(fn($s) => ['from' => gmdate('c', $s[0]), 'to' => gmdate('c', $s[1]), 'seconds' => $s[2]], lk_stalls())]));
       $lastState = $now;
     }
     usleep(getenv('LK_POLL_US') !== false ? (int)getenv('LK_POLL_US') : LK_POLL_US);

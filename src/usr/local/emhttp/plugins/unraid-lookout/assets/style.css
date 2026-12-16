@@ -188,3 +188,4 @@
 
 /* The drive a finding's log line names, from the kit's drive map */
 .lk-drive { margin-top: 4px; font-size: 12px; }
+.lk-group { margin-top: 3px; opacity: .75; font-size: 11px; }

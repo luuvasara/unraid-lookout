@@ -4,10 +4,11 @@ The shared build, test and About tab of these Unraid plugins. A plugin repositor
 
 | Path | What |
 |---|---|
-| `bin/build.sh` | Package, `.txz` checks (root 755, owner 0/0), md5 into the `.plg`, `CHANGELOG.md`, generated About page |
+| `bin/build.sh` | Package (members named like makepkg's, with `install/slack-desc`), `.txz` checks (root 755, owner 0/0), md5 into the `.plg`, `CHANGELOG.md`, generated About page |
 | `bin/lint.sh` | shellcheck, `php -l`, `node --check`, page headers, the `.plg`'s inline blocks |
 | `bin/check-public.sh` | Readiness for a public push: private names, identity, tracked tooling, required files |
 | `bin/kit-sync` | Copies the kit into a plugin repository and records the commit in `kit/KIT-VERSION` |
+| `bin/slack-desc.sh` | The package's `install/slack-desc` (Slackware's 11 lines: `name: name (PURPOSE)`, then `SUMMARY` and the homepage), which installpkg shows under "PACKAGE DESCRIPTION:" |
 | `bin/changes-from-plg.sh` | The `.plg`'s `<CHANGES>` as plain text, the one source of the release notes |
 | `runtime/` | Goes into the package: About tab, install message, changes parser |
 | `runtime/drivemap/` | Goes into the package: the drive map library (`DriveMap.php`: every name of each drive with where it came from, a stable `uid` per drive (WWN, NVMe NGUID/EUI, else model and serial) for other plugins to attach their data to, and `resolve()` from any name, log phrase or uuid back to the drive; no drive is opened), its endpoint, and the Drives tab when `DRIVEMAP=yes` |
