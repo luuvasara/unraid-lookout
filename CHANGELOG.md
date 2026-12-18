@@ -2,6 +2,9 @@
 
 Copied by the build from the <CHANGES> block of unraid-lookout.plg; edit the .plg, not this file.
 
+## 2026.12.18a
+- Author shown as luuvasara.
+
 ## 2026.12.16b
 - New finding "Web GUI stalled": 10 or more php-fpm workers killed with SIGKILL, or Docker's containerd timing out ("context deadline exceeded"), within 10 minutes. One finding for the whole burst, from its first line to its last, critical, with advice that starts with the memory checks (free -m, /proc/pressure/memory, docker stats), because a server short of memory can stall for an hour before anything is killed. One such line alone is not a finding.
 - Custom rules: new field rate, ex. {"count": 10, "seconds": 600, "gap": 1800}, for lines that only matter in a pile.

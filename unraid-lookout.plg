@@ -1,13 +1,13 @@
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "unraid-lookout">
-  <!ENTITY author    "Lookout project">
-  <!ENTITY version   "2026.12.16b">
+  <!ENTITY author    "luuvasara">
+  <!ENTITY version   "2026.12.18a">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/luuvasara/unraid-lookout/main">
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
   <!ENTITY pkgURL    "&gitURL;/packages/&pkg;">
-  <!ENTITY md5       "0061d2902e2bf82df4ff05b5c8f16bd0">
+  <!ENTITY md5       "a9a45e28d52eed29653be1a67f350dd9">
 ]>
 <!-- A rule database of known Unraid log errors, each with what it means and what to do, and a small daemon that checks
      the logs against it.
@@ -17,6 +17,9 @@
         launch="Settings/Lookout" pluginURL="&pluginURL;" support="https://github.com/luuvasara/unraid-lookout/issues">
 
 <CHANGES>
+###2026.12.18a
+- Author shown as luuvasara.
+
 ###2026.12.16b
 - New finding "Web GUI stalled": 10 or more php-fpm workers killed with SIGKILL, or Docker's containerd timing out ("context deadline exceeded"), within 10 minutes. One finding for the whole burst, from its first line to its last, critical, with advice that starts with the memory checks (free -m, /proc/pressure/memory, docker stats), because a server short of memory can stall for an hour before anything is killed. One such line alone is not a finding.
 - Custom rules: new field rate, ex. {"count": 10, "seconds": 600, "gap": 1800}, for lines that only matter in a pile.
