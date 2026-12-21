@@ -207,6 +207,7 @@ smb-max-connections	syslog	Nov  5 10:01:02 srv smbd[12]: too many open files
 mover-rsync-xattr-btrfs	syslog	Nov  5 10:01:02 srv move: rsync: [receiver] rsync_xal_set: lsetxattr("/mnt/disk1/a","btrfs.compression") failed: Operation not supported (95)
 mover-rsync-code23	syslog	Nov  5 10:01:02 srv move: rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338)
 php-fpm-max-children	syslog	Nov  5 10:01:02 srv php-fpm[9]: [WARNING] [pool www] server reached max_children setting (50), consider raising it
+php-fpm-max-children-repeated	syslog	Nov  5 10:01:02 srv php-fpm[9]: [WARNING] [pool www] server reached max_children setting (50), consider raising it
 file-integrity-hash-mismatch	syslog	Nov  5 10:01:02 srv bunker: BLAKE3 hash key mismatch, /mnt/disk1/a is corrupted
 smb-no-path-service	syslog	Nov  5 10:01:02 srv smbd[12]: WARNING: No path in service demo - making it unavailable!
 rpc-statd-nfs-failure	syslog	Nov  5 10:01:02 srv rpc.statd[9]: Failed to read /var/lib/nfs/state: No such file

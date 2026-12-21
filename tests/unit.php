@@ -132,6 +132,22 @@ t('M2: a drop finding names the drive', ($d['findings'][0]['drives'][0]['label']
 t('M2: a notification says the drive went away, and that a planned removal needs nothing', strpos(lk_kind('Nov 23 23:29:10 srv kernel: ata12.00: revalidation failed (errno=-19)')[0], 'went away') !== false
   && strpos(lk_kind('Dec 10 18:17:30 srv emhttpd: offline: X_Y (sdm) 512 5860533168')[0], 'went away') !== false && strpos(lk_kind('ata12.00: detaching (SCSI 11:0:0:0)')[1], 'If you removed the drive, there is nothing to do') === 0, json_encode(lk_kind('ata12.00: detaching (SCSI 11:0:0:0)')));
 
+// a rule whose text was corrected (text_revised): its stored findings show the rule's text of today
+$oldF = ['id' => 'p1', 'rule_id' => 'php-fpm-max-children', 'timestamp' => '2026-12-04T09:50:04+00:00', 'severity' => 'warning', 'name' => 'PHP-FPM worker pool exhausted', 'description' => 'old text', 'recommendation' => 'old advice', 'setting_path' => 'Settings > Management Access', 'config_file' => '', 'log_source' => 'syslog', 'log_line' => 'x'];
+$rv = lk_findings_view([$oldF, ['timestamp' => '2026-12-21T05:12:39+00:00'] + $oldF, ['rule_id' => 'ata-revalidation-failed', 'name' => 'other rule'] + $oldF, ['rule_id' => 'no-such-rule'] + $oldF]);
+t('a finding stored with the old text of a corrected rule shows the corrected name, text and severity', $rv[0]['name'] === 'Web GUI used all its PHP workers' && $rv[0]['severity'] === 'info' && strpos($rv[0]['description'], 'pm.max_children') !== false && strpos($rv[0]['recommendation'], 'Nothing to do for a single line') === 0 && $rv[0]['setting_path'] === '' && $rv[0]['config_file'] === '/etc/php-fpm.d/www.conf', json_encode($rv[0]));
+t('also one stored by the old version on the day of the correction', $rv[1]['name'] === 'Web GUI used all its PHP workers' && $rv[1]['severity'] === 'info');
+t('control: a rule without text_revised changes nothing, nor does a finding of a rule that is gone', $rv[2]['name'] === 'other rule' && $rv[2]['severity'] === 'warning' && $rv[2]['description'] === 'old text' && $rv[2]['setting_path'] === 'Settings > Management Access' && $rv[3]['name'] === 'PHP-FPM worker pool exhausted');
+$fv = lk_read_json(lk_shipped_rules())['rules']; $withReport = array_filter($fv, fn($r) => isset($r['text_revised']) && preg_match('/^(ata-|smart|drive|disk)/', $r['id']) === 1);
+t('text_revised is set on two rules, neither of the per-drive kind', count(array_filter($fv, fn($r) => isset($r['text_revised']))) === 2 && !$withReport);
+// custom-rules.json whose "rules" is not a list: the shipped rules still load, and the findings page still shows
+foreach ([false, 5, 'text'] as $bad) {
+  file_put_contents(lk_flash('custom-rules.json'), json_encode(['rules' => $bad]));
+  $n = 0; $shown = null; try { $n = count(lk_load_rules()); $shown = lk_findings_view([$oldF]); } catch (\Throwable $e) { $shown = get_class($e); }
+  t('rules: ' . json_encode($bad) . ' in custom-rules.json counts as no custom rules', $n === count($fv) && is_array($shown) && $shown[0]['name'] === 'Web GUI used all its PHP workers', is_string($shown) ? $shown : "$n rules");
+}
+unlink(lk_flash('custom-rules.json'));
+
 // M14: a finding is shown with the drive's name now, found by its serial. Unraid renumbers its unassigned devN slots;
 // the label stored with the finding keeps the old number.
 $view = function_exists('lk_findings_view') ? 'lk_findings_view' : fn($f) => $f;

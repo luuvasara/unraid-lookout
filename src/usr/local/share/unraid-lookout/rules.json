@@ -1577,6 +1577,7 @@
     },
     {
       "id": "nginx-auth-request-504",
+      "text_revised": "2026-12-21",
       "category": "system",
       "name": "WebGUI auth timeout (php-fpm overloaded)",
       "pattern": "nginx.*auth request unexpected status: 504",
@@ -1584,24 +1585,44 @@
         "syslog"
       ],
       "severity": "warning",
-      "setting_path": "Settings > Management Access",
+      "setting_path": "",
       "config_file": "",
       "description": "nginx's auth_request subrequest to php-fpm timed out (504 Gateway Timeout). All WebGUI requests pass through php-fpm for authentication. When php-fpm is overloaded (all workers busy), auth requests queue up and timeout, making the entire WebGUI inaccessible even though emhttpd itself may be fine.",
-      "recommendation": "Check if php-fpm max_children was also reached (look for that warning in syslog). Reduce browser tabs open to the WebGUI. Identify plugins that make heavy PHP calls. The issue usually resolves when the load drops."
+      "recommendation": "Check if php-fpm max_children was also reached (look for that warning in syslog). Find what keeps the workers busy: a plugin page that takes seconds to answer, or a server that is stalled (out of memory, hung processes). Open browser tabs alone do not fill the workers. The issue usually resolves when the load drops."
     },
     {
       "id": "php-fpm-max-children",
+      "text_revised": "2026-12-21",
       "category": "system",
-      "name": "PHP-FPM worker pool exhausted",
+      "name": "Web GUI used all its PHP workers",
+      "pattern": "php-fpm.*server reached max_children setting",
+      "log_sources": [
+        "syslog"
+      ],
+      "severity": "info",
+      "setting_path": "",
+      "config_file": "/etc/php-fpm.d/www.conf",
+      "description": "php-fpm had all its web GUI workers running and wanted one more (the limit is pm.max_children in /etc/php-fpm.d/www.conf, 50 on a stock server; the log line gives the number). Requests over the limit wait in a queue; they are not dropped. The usual cause is a burst of page requests: one hard refresh (Ctrl+F5) of the Dashboard is about 300 requests, and each one, static files included, costs a PHP login check. A few refreshes in a row, or several pages loading at once, reach the limit. php-fpm logs one line per episode, so one such line now and then is harmless. A web GUI that hangs for minutes is a different problem: then something holds the workers, and Lookout reports three such lines within 10 minutes as a warning of its own.",
+      "recommendation": "Nothing to do for a single line. There are two knobs, and both files live in RAM, so a change is gone after a reboot. 1) pm.max_children in /etc/php-fpm.d/www.conf (applied with: /etc/rc.d/rc.php-fpm reload): a higher number only moves the ceiling; in a test with the limit at 100 the same refreshes used up to 87 workers. 2) http2_max_concurrent_streams in the http block of /etc/nginx/nginx.conf, ex. http2_max_concurrent_streams 16; (applied with: /etc/rc.d/rc.nginx reload): it limits how many requests one browser connection runs at once, which caps the burst itself."
+    },
+    {
+      "id": "php-fpm-max-children-repeated",
+      "category": "system",
+      "name": "Web GUI workers keep running out",
       "pattern": "php-fpm.*server reached max_children setting",
       "log_sources": [
         "syslog"
       ],
       "severity": "warning",
-      "setting_path": "Settings > Management Access",
-      "config_file": "",
-      "description": "All 50 PHP worker processes are busy. Common causes: many browser tabs to WebGUI, plugins with heavy AJAX polling (Unassigned Devices with many mounts, Docker tab auto-refresh), or a misbehaving plugin stuck in a loop. The WebGUI becomes slow or unresponsive until workers free up.",
-      "recommendation": "Close extra WebGUI browser tabs. Check for plugins that auto-refresh frequently. If persistent across reboots, disable plugins one by one to find the culprit. The limit of 50 is hardcoded in Unraid and cannot be easily increased."
+      "setting_path": "",
+      "config_file": "/etc/php-fpm.d/www.conf",
+      "rate": {
+        "count": 3,
+        "seconds": 600,
+        "gap": 600
+      },
+      "description": "php-fpm reported three or more times within 10 minutes that all its web GUI workers were running (pm.max_children in /etc/php-fpm.d/www.conf). php-fpm logs one line per episode, not per request, so a single page refresh gives one line at most. Several episodes this close together mean the workers do not come free between them: something holds them, or the bursts keep coming. The finding's first and last time are when the episodes started and when they ended.",
+      "recommendation": "Look for what holds the workers while it happens. 1) A page that takes seconds to answer: note which web GUI page or plugin page was open; a plugin page that runs slow commands on every refresh keeps a worker for that long. 2) Commands that hang: if ps or pgrep typed in a terminal do not return, processes are stuck in the kernel and the pages that call such commands hang with them; note it and check the syslog for kernel messages. 3) Memory: free -m and cat /proc/pressure/memory (full avg10 above 0 means programs waited for memory). Raising pm.max_children does not help here: more workers get held the same way."
     },
     {
       "id": "file-integrity-hash-mismatch",

@@ -491,4 +491,40 @@ foreach ([[['count' => 1, 'seconds' => 600], false], [['count' => 10, 'seconds' 
   $r = lk_check_rule(['id' => 'x', 'pattern' => 'a', 'rate' => $q], 0);
   t('R7: rate ' . json_encode($q) . ($ok ? ' is accepted' : ' is refused, with the reason'), $ok ? !isset($r['_invalid']) : str_starts_with((string)($r['_invalid'] ?? ''), 'rate must be'), json_encode($r['_invalid'] ?? null));
 }
+// ---- 2026.12.21a: php-fpm "server reached max_children": one line is info, three within 10 minutes a warning ----
+/* php-fpm logs one such line per episode (measured: 1 line for 7 hard refreshes at the limit), so lines are episodes */
+$mc = fn(int $t) => date('M j H:i:s', $t) . ' srv php-fpm[4321]: [WARNING] [pool www] server reached max_children setting (50), consider raising it';
+$byid = array_column(lk_load_rules(), null, 'id');
+t('W0: the shipped rules: php-fpm-max-children is info without rate, php-fpm-max-children-repeated a warning at 3 lines in 600 s',
+  ($byid['php-fpm-max-children']['severity'] ?? '') === 'info' && !isset($byid['php-fpm-max-children']['rate'])
+  && ($byid['php-fpm-max-children-repeated']['severity'] ?? '') === 'warning' && ($byid['php-fpm-max-children-repeated']['rate'] ?? null) === ['count' => 3, 'seconds' => 600, 'gap' => 600],
+  json_encode([$byid['php-fpm-max-children']['severity'] ?? null, $byid['php-fpm-max-children-repeated']['rate'] ?? null]));
+t('W0: the text no longer calls the limit hardcoded and names the file', !str_contains(json_encode($byid['php-fpm-max-children']), 'hardcoded') && $byid['php-fpm-max-children']['config_file'] === '/etc/php-fpm.d/www.conf' && $byid['php-fpm-max-children']['setting_path'] === '');
+$ids = fn(array $h) => array_map(fn($x) => $x[0]['id'], $h);
+lk_rate(['id' => 'x'], 0, true);
+$m0 = $rate_now - 5 * 3600;
+$h1 = rate_hits($compiled, [[$mc($m0), 'syslog', $m0]]);
+t('W1: one line: the info rule only', $ids($h1) === ['php-fpm-max-children'], json_encode($ids($h1)));
+$h2 = rate_hits($compiled, [[$mc($m0 + 200), 'syslog', $m0 + 200]]);
+t('W2: a second line 200 s later: still the info rule only', $ids($h2) === ['php-fpm-max-children'], json_encode($ids($h2)));
+$h3 = rate_hits($compiled, [[$mc($m0 + 590), 'syslog', $m0 + 590]]);
+$w = array_values(array_filter($h3, fn($x) => $x[0]['id'] === 'php-fpm-max-children-repeated'))[0] ?? null;
+t('W3: the third line within 600 s: the warning too, from the first line on, holding the two before it', $w !== null && $w[0]['_since'] === $m0 && $w[0]['_held'] === 2 && count($h3) === 2, json_encode($ids($h3)));
+[$dm] = lk_merge_hits(['findings' => []], array_merge($h1, $h2, $h3), 300, 500);
+$fi = array_values(array_filter($dm['findings'], fn($f) => $f['rule_id'] === 'php-fpm-max-children'));
+$fw = array_values(array_filter($dm['findings'], fn($f) => $f['rule_id'] === 'php-fpm-max-children-repeated'));
+t('W4: the three lines are counted as info (per 300 s window), and are one warning from the first line to the last', array_sum(array_column($fi, 'repeat_count')) === 3 && array_unique(array_column($fi, 'severity')) === ['info']
+  && count($fw) === 1 && $fw[0]['severity'] === 'warning' && $fw[0]['repeat_count'] === 3 && $fw[0]['timestamp'] === gmdate('c', $m0) && $fw[0]['last_seen'] === gmdate('c', $m0 + 590),
+  json_encode(array_map(fn($f) => [$f['rule_id'], $f['severity'], $f['repeat_count'], $f['timestamp'], $f['last_seen']], $dm['findings'])));
+lk_rate(['id' => 'x'], 0, true);
+$spread = array_map(fn($i) => [$mc($m0 + 400 * $i), 'syslog', $m0 + 400 * $i], range(0, 9));
+$hs = rate_hits($compiled, $spread);
+t('W5: ten lines 400 s apart (2 in any 600 s): no warning, info only', array_values(array_unique($ids($hs))) === ['php-fpm-max-children'], json_encode(array_values(array_unique($ids($hs)))));
+lk_rate(['id' => 'x'], 0, true);
+$edge = array_map(fn($i) => [$mc($m0 + 300 * $i), 'syslog', $m0 + 300 * $i], range(0, 2));
+t('W6: three lines exactly 600 s from first to last: a warning', in_array('php-fpm-max-children-repeated', $ids(rate_hits($compiled, $edge)), true));
+lk_rate(['id' => 'x'], 0, true);
+$edge = array_map(fn($i) => [$mc($m0 + 301 * $i), 'syslog', $m0 + 301 * $i], range(0, 2));
+t('W6: three lines 602 s from first to last: none', !in_array('php-fpm-max-children-repeated', $ids(rate_hits($compiled, $edge)), true));
+lk_rate(['id' => 'x'], 0, true);
 exit($fail);

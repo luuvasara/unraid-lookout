@@ -182,7 +182,8 @@
     .lk-table, .lk-table thead, .lk-table tbody, .lk-table tr, .lk-table td { display: block; width: auto; }
     .lk-table thead { display: none; }
     .lk-table tr { border: 1px solid var(--lk-line); margin-bottom: 8px; }
-    .lk-table td { border: 0; }
+    /* stacked cells take the height of their text: Unraid's table rule fixes every cell at one line (2.6rem, nowrap), which laid the rows over each other */
+    .lk-table tbody td { border: 0; height: auto; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; padding-top: 6px; padding-bottom: 6px; }
     .lk-table td.lk-ts { white-space: normal; }
 }
 

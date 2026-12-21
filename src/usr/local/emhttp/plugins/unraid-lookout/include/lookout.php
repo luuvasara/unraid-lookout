@@ -98,8 +98,11 @@ function lk_clean_config(array $in): array {
  * Rules come only from the package and the flash drive: a pattern runs on every log line as root. */
 function lk_load_rules(): array {
   $rules = []; $seen = [];
-  $all = array_merge(lk_read_json(lk_shipped_rules())['rules'] ?? [], lk_read_json(lk_flash('custom-rules.json'), LK_MAX_CUSTOM_RULES)['rules'] ?? []);
-  foreach (is_array($all) ? $all : [] as $i => $r) {
+  /* "rules" that is not a list (false, a number, text in a hand-edited custom-rules.json) counts as no rules: array_merge
+     would throw on it, and the findings page loads the rules too */
+  $own = lk_read_json(lk_shipped_rules())['rules'] ?? []; $custom = lk_read_json(lk_flash('custom-rules.json'), LK_MAX_CUSTOM_RULES)['rules'] ?? [];
+  $all = array_merge(is_array($own) ? array_values($own) : [], is_array($custom) ? array_values($custom) : []);
+  foreach ($all as $i => $r) {
     $r = lk_check_rule($r, $i);
     if (!isset($r['_invalid'])) { if (isset($seen[$r['id']])) continue; $seen[$r['id']] = true; }
     $rules[] = $r;
@@ -405,8 +408,28 @@ function lk_findings_view(array $findings): array {
   // the drive map is built only when a finding names a drive: building it lists the block devices, every 30 s at most
   $map = array_filter($findings, fn($f) => is_array($f) && !empty($f['drives'])) ? lk_drive_map() : null;
   $known = $map !== null && $map->drives();
+  /* a rule whose text was corrected says so (text_revised, the date of the correction): its findings are shown with
+     the rule's text and severity of today, whatever was stored with them. Not by time: a finding stored by the old
+     version an hour before the update carries the old text too. Only for rules whose findings carry the rule's own
+     text (no per-drive report). */
+  $revised = [];
+  if (array_filter($findings, fn($f) => is_array($f) && is_string($f['rule_id'] ?? null))) {
+    foreach (lk_load_rules() as $r) {
+      if (is_string($r['text_revised'] ?? null) && $r['text_revised'] !== '' && !isset($r['_invalid'])) $revised[$r['id']] = $r;
+    }
+  }
+  $plain = fn($v, int $max): string => lk_clean(is_string($v) ? $v : '', $max);
   foreach ($findings as &$f) {
     if (!is_array($f)) continue;
+    $rv = $revised[$f['rule_id'] ?? ''] ?? null;
+    if ($rv !== null) {
+      $f['name'] = $plain($rv['name'] ?? null, 120);
+      $f['description'] = $plain($rv['description'] ?? null, 2000);
+      $f['recommendation'] = $plain($rv['recommendation'] ?? null, 2000);
+      $f['setting_path'] = $plain($rv['setting_path'] ?? null, 200);   // where to look belongs to the text: the old place was part of what was wrong
+      $f['config_file'] = $plain($rv['config_file'] ?? null, 200);
+      if (is_string($rv['severity'] ?? null) && isset(LK_RANK[$rv['severity']])) $f['severity'] = $rv['severity'];
+    }
     if (!isset($f['vm']) && is_string($f['log_line'] ?? null) && is_string($f['log_source'] ?? null)) $f['vm'] = lk_vm_of($f['log_line'], $f['log_source']);
     if (!$known || !is_array($f['drives'] ?? null)) continue;
     foreach ($f['drives'] as &$d) {

@@ -2,6 +2,15 @@
 
 Copied by the build from the <CHANGES> block of unraid-lookout.plg; edit the .plg, not this file.
 
+## 2026.12.21f
+- "server reached max_children setting": the explanation is corrected. The limit is not fixed: it is pm.max_children in /etc/php-fpm.d/www.conf. The line means all web GUI workers existed and one more was wanted; requests over the limit wait in a queue and are not dropped. The usual cause is a burst of page requests, ex. a few hard refreshes (Ctrl+F5) of the Dashboard in a row, because every request, static files included, costs a login check in PHP.
+- A single such line is now info (was a warning). New finding "Web GUI workers keep running out": three such lines within 10 minutes are a warning, because php-fpm logs one line per episode and episodes this close mean something holds the workers.
+- The finding names the two settings and their files: pm.max_children in /etc/php-fpm.d/www.conf and http2_max_concurrent_streams in /etc/nginx/nginx.conf. Both files are in RAM, so a change is gone after a reboot.
+- "auth request unexpected status: 504": the advice no longer says to close browser tabs (open tabs alone do not fill the workers), and no longer points to Settings, Management Access, which has no such setting.
+- Findings of these two kinds stored by an older version are shown with the corrected text and level; the stored file is not changed.
+- Findings on a narrow screen (a phone): the rows no longer lie over each other.
+- A hand-edited custom-rules.json whose "rules" is not a list no longer stops the daemon or the findings page; it counts as no custom rules.
+
 ## 2026.12.18a
 - Author shown as luuvasara.
 
